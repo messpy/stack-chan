@@ -389,3 +389,68 @@ adapterContext.SharedArrayBuffer=class{constructor(){throw Error('allocation fai
 assert.throws(()=>vm.runInContext("adapter=new ChatAudioIO();adapter.createWorker('xiaozhiV1')",adapterContext),/allocation failed/);
 assert.equal(terminated,1);
 console.log('Memory recovery: OFF survives save failure; terminal audio closes once; partial constructor terminates Worker: PASS');
+
+let wifiConnected = true;
+const wifiLogs = [];
+c.trace = line => wifiLogs.push(line.trim());
+c.getSettingsStatus = () => ({connected: wifiConnected});
+const miniApps = new Map();
+c.robotStub.ui.miniApps = {
+  register(app) {
+    miniApps.set(app.id, app);
+    return () => miniApps.delete(app.id);
+  },
+};
+const drawerStates = new Map();
+c.robotStub.drawer.addDrawerButton = () => {};
+c.robotStub.drawer.setDrawerButtonState = (key, value) => drawerStates.set(key, value);
+let pollChat;
+c.Timer.repeat = callback => { pollChat = callback; return 1; };
+vm.runInContext('startDirectChat(robotStub, ()=>{}, ()=>true, ()=>{})', c);
+vm.runInContext('setChatMode(true)', c);
+await vm.runInContext('connect()', c);
+const stopCount = stopped;
+
+wifiConnected = false;
+pollChat();
+assert.equal(data.chatMode, false);
+assert.ok(stopped > stopCount, 'Wi-Fi loss closes the active session');
+assert.equal(drawerStates.get('directChatMode'), false);
+assert.equal(miniApps.get('archive-ai-talk').title, 'AIトーク: OFF');
+assert.throws(
+  () => vm.runInContext('setChatMode(true)', c),
+  /オフラインのため、AIモードをオンにできません/,
+);
+assert.throws(() => vm.runInContext('selectSpeaker({guest:true})', c), /オフライン/);
+miniApps.get('archive-ai-talk').create({close() {}});
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(shown.at(-1), 'オフラインのため、AIモードをオンにできません');
+assert.ok(wifiLogs.includes('[chat-wifi] action=disable result=offline'));
+assert.ok(wifiLogs.includes('[chat-wifi] action=enable result=blocked reason=no-wifi'));
+
+const screenNode = class {
+  constructor(data, options) {
+    Object.assign(this, data, options);
+  }
+};
+Object.assign(c, {
+  Label: screenNode, Text: screenNode, ActionButton: screenNode,
+  Skin: class {}, Style: class {}, uiFont: () => '',
+});
+const conversationScreen = miniApps.get('conversation-mode').create().content;
+const [modeLabel, notice, toggle] = conversationScreen.contents;
+toggle.onTap();
+assert.equal(modeLabel.string, 'OFF');
+assert.equal(notice.string, 'オフラインのため、AIモードをオンにできません');
+
+data.chatMode = true; // Simulate a stored ON setting at an offline boot.
+await vm.runInContext('restoreConversationOnBoot()', c);
+assert.equal(data.chatMode, false);
+wifiConnected = true;
+pollChat();
+assert.equal(data.chatMode, false, 'Wi-Fi recovery leaves AI mode off');
+toggle.onTap();
+assert.equal(data.chatMode, true);
+assert.equal(modeLabel.string, 'ON');
+assert.notEqual(notice.string, 'オフラインのため、AIモードをオンにできません');
+console.log('Wi-Fi loss and offline boot turn AI off; offline attempts show the message; reconnect allows manual ON: PASS');

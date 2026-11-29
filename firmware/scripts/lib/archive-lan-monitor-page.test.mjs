@@ -5,8 +5,9 @@ function fixture(){
  const elements=new Map(),calls=[],timers=new Map(),contexts=[],listeners=new Map();let serial=0,deferStart;
  const el=id=>{if(!elements.has(id))elements.set(id,{value:id==='monitorColor'?'#ff0000':'こんにちは',checked:id==='liveCamera',disabled:false,textContent:'',hidden:true,removeAttribute(key){delete this[key]}});return elements.get(id)};
  class Context{currentTime=0;destination={};closed=false;constructor(){contexts.push(this)}async resume(){calls.push({resume:true})}async close(){this.closed=true}createBuffer(channels,frames){return{getChannelData:()=>new Float32Array(frames)}}createBufferSource(){return{connect(){},disconnect(){},start(){},stop(){}}}}
- const context=vm.createContext({el,document:{hidden:false,addEventListener:(name,fn)=>listeners.set("document:"+name,fn)},window:{AudioContext:Context,addEventListener:(name,fn)=>listeners.set(name,fn)},URL:{createObjectURL:()=>`blob:${serial++}`,revokeObjectURL(){}},AbortController,DataView,Set,encodeURIComponent,console,setTimeout:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),setInterval:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),clearTimeout:id=>timers.delete(id),clearInterval:id=>timers.delete(id),rpc:async(op,args)=>{calls.push({op,args});if(op==='/monitor/start'){if(deferStart)await deferStart;return{id:'test-session'}}return{}},fetch:async(url,options)=>{calls.push({url,options});return{ok:true,blob:async()=>({}),arrayBuffer:async()=>new Int16Array([1000,-1000]).buffer}}});
- vm.runInContext(script,context);return{el,calls,context,timers,contexts,listeners,defer(){let resolve;deferStart=new Promise(r=>resolve=r);return resolve}};
+ let fetcher=async(url,options)=>{calls.push({url,options});return{ok:true,blob:async()=>({}),arrayBuffer:async()=>new Int16Array([1000,-1000]).buffer}};
+ const context=vm.createContext({el,document:{hidden:false,addEventListener:(name,fn)=>listeners.set("document:"+name,fn)},window:{AudioContext:Context,addEventListener:(name,fn)=>listeners.set(name,fn)},URL:{createObjectURL:()=>`blob:${serial++}`,revokeObjectURL(){}},AbortController,DataView,Set,encodeURIComponent,console,setTimeout:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),setInterval:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),clearTimeout:id=>timers.delete(id),clearInterval:id=>timers.delete(id),rpc:async(op,args)=>{calls.push({op,args});if(op==='/monitor/start'){if(deferStart)await deferStart;return{id:'test-session'}}return{}},fetch:(url,options)=>fetcher(url,options)});
+ vm.runInContext(script,context);return{el,calls,context,timers,contexts,listeners,setFetch(fn){fetcher=fn},defer(){let resolve;deferStart=new Promise(r=>resolve=r);return resolve}};
 }
 const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
 for(const [camera,audio] of [[true,false],[false,true],[true,true]])test('LIVE selection camera='+camera+' audio='+audio,async()=>{
@@ -17,6 +18,12 @@ for(const [camera,audio] of [[true,false],[false,true],[true,true]])test('LIVE s
 });
 test('no selection does not start hardware',async()=>{
  const f=fixture();f.el('liveCamera').checked=false;await f.el('liveStart').onclick();assert.equal(f.calls.length,0);assert.match(f.el('liveState').textContent,/チェック/);
+});
+test('camera HTTP errors are reported to device diagnostics using bounded fields',async()=>{
+ const f=fixture();f.setFetch(async(url,options)=>{f.calls.push({url,options});return{ok:false,status:503,json:async()=>({error:'camera endpoint failed'})}});
+ await f.el('liveStart').onclick();await flush();
+ const report=f.calls.find(c=>c.op==='/monitor/camera-error');assert.equal(report.args.id,'test-session');assert.equal(report.args.code,'http');assert.equal(report.args.httpStatus,503);assert.match(f.el('monitorState').textContent,/camera endpoint failed/);
+ await f.el('monitorEnd').onclick();
 });
 test('LIVE change stops old audio and starts only selected camera',async()=>{
  const f=fixture();f.el('liveCamera').checked=false;f.el('liveAudio').checked=true;await f.el('liveStart').onclick();await flush();

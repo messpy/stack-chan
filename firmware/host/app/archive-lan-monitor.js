@@ -3,6 +3,7 @@ import {HEAD_ROTATIONS,moveHead} from 'archive-head-motion'
 // LAN diagnostics owns hardware for a short renewable session. No SD/cloud I/O.
 export function createLANMonitor(deps) {
   const {robot,claim,release,now,repeat,cancel,token,createInput,convertPCM,speak} = deps
+  const diagnostic = message => {try{deps.diagnostic?.(message)}catch(_){}}
   let session,closing
   const requireSession = id => {
     if (!session || session.id !== id || session.stopping) throw new Error('動作確認を開始し直してください')
@@ -32,21 +33,23 @@ export function createLANMonitor(deps) {
   }
   function start() {
     if(session || closing)throw new Error('別の動作確認を終了してから開始してください')
-    claim()
+    try{claim()}catch(error){diagnostic('[monitor] session=result-failed stage=claim type='+(typeof error?.name==='string'&&/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)?error.name:'Error')+'\n');throw error}
     try {
-      const s={id:token(),seen:now(),audio:false,audioRequested:false,chunks:[],bytes:0,input:null,pending:null,camera:null,stopping:false,error:''}
+      const s={id:token(),seen:now(),startedAt:now(),cameraFrames:0,audio:false,audioRequested:false,chunks:[],bytes:0,input:null,pending:null,camera:null,stopping:false,error:''}
       session=s
       s.head=createHeadJog(robot,{now,repeat,cancel,log:deps.log})
       if(deps.readHeadRotation) Promise.resolve().then(()=>deps.readHeadRotation()).then(value=>s.head.seed(value)).catch(()=>s.head.fail('首の位置を取得できませんでした。動作確認を開始し直してください'))
       else s.head.seed(robot.pose.body.rotation)
-      s.timer=repeat(()=>{if(now()-s.seen>12000)stop(s.id).catch(()=>{});},1000)
+      diagnostic('[monitor] session=started\n')
+      s.timer=repeat(()=>{if(now()-s.seen>12000)stop(s.id,'lease-timeout').catch(()=>{});},1000)
       return {id:s.id,sampleRate:16000,channels:1,audio:false}
-    }catch(error){session=undefined;release();throw error}
+    }catch(error){diagnostic('[monitor] session=result-failed stage=initialize type='+(typeof error?.name==='string'&&/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)?error.name:'Error')+'\n');session=undefined;release();throw error}
   }
-  async function stop(id) {
+  async function stop(id,reason='requested') {
     if(!session || session.id!==id)throw new Error('動作確認は終了しています')
     if(closing)return closing
     const s=session;s.stopping=true;s.audioRequested=false;cancel(s.timer)
+    diagnostic('[monitor] session=stopping reason='+reason+' cameraFrames='+s.cameraFrames+' elapsedMs='+Math.max(0,now()-s.startedAt)+'\n')
     try{closeInput(s)}catch(_){}
     try{deps.cancelSpeech?.()}catch(_){}
     closing=(async()=>{
@@ -55,6 +58,10 @@ export function createLANMonitor(deps) {
         await Promise.allSettled([s.pending,s.camera].filter(Boolean))
         try{for(const name of Object.keys(robot.led))robot.lightOff(name)}
         finally{await robot.setTorque(false)}
+        diagnostic('[monitor] session=result=stopped reason='+reason+' cameraFrames='+s.cameraFrames+' elapsedMs='+Math.max(0,now()-s.startedAt)+'\n')
+      }catch(error){
+        diagnostic('[monitor] session=result=stop-failed type='+(typeof error?.name==='string'&&/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)?error.name:'Error')+'\n')
+        throw error
       }finally{session=undefined;closing=undefined;release()}
       return {stopped:true}
     })()
@@ -81,15 +88,30 @@ export function createLANMonitor(deps) {
     const s=requireSession(id)
     return {active:true,audio:s.audio,speaking:!!s.pending,error:s.error,bufferedMs:s.bytes/32,head:s.head.state()}
   }
+  function cameraClientFailure(id,code,httpStatus) {
+    const s=requireSession(id)
+    if(!['timeout','network','read','http'].includes(code))throw new Error('Invalid camera diagnostic')
+    const status=Number.isInteger(httpStatus)&&httpStatus>=400&&httpStatus<=599?httpStatus:0
+    diagnostic('[monitor] camera-client result=failed code='+code+(status?' httpStatus='+status:'')+'\n')
+    return {logged:true}
+  }
   async function frame(id) {
     const s=requireSession(id)
     if(s.camera)throw new Error('カメラを更新中です')
     s.camera=(async()=>{
-      let frame
+      let frame,stage='capture'
+      const startedAt=now()
       try {
         frame=await robot.camera.capture({width:176,height:144,imageType:'rgb565le'})
         if(!frame)throw new Error('カメラの画像を取得できませんでした')
-        return deps.jpeg(frame.buffer,frame.width,frame.height,frame.imageType==='rgb565le')
+        stage='jpeg'
+        const jpeg=deps.jpeg(frame.buffer,frame.width,frame.height,frame.imageType==='rgb565le')
+        s.cameraFrames++
+        if(s.cameraFrames===1)diagnostic('[monitor] camera-frame result=ready bytes='+(jpeg?.byteLength??jpeg?.length??0)+' elapsedMs='+Math.max(0,now()-startedAt)+'\n')
+        return jpeg
+      }catch(error){
+        diagnostic('[monitor] camera-frame result=failed stage='+stage+' type='+(typeof error?.name==='string'&&/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)?error.name:'Error')+' elapsedMs='+Math.max(0,now()-startedAt)+'\n')
+        throw error
       }finally{try{frame?.close?.()}finally{robot.camera.stop()}}
     })()
     try{return await s.camera}finally{s.camera=null}
@@ -132,5 +154,5 @@ export function createLANMonitor(deps) {
     })()
     try{return await s.pending}finally{s.pending=null}
   }
-  return {start,stop,stopCurrent:()=>session?stop(session.id):Promise.resolve({stopped:true}),audio,readAudio,status,frame,command,get active(){return !!session}}
+  return {start,stop,stopCurrent:()=>session?stop(session.id):Promise.resolve({stopped:true}),audio,readAudio,status,frame,cameraClientFailure,command,get active(){return !!session}}
 }

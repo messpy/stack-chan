@@ -1,13 +1,22 @@
 #include "xs.h"
 #include "xsmc.h"
+#include "mc.defines.h"
 #include "driver/rmt_tx.h"
 #include "driver/rmt_rx.h"
 #include "driver/rmt_encoder.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include <string.h>
-// Only the external CoreS3 Port A pair. Never touch camera, USB, servo or power pins.
-static int valid_pin(int pin) { return pin == 1 || pin == 2; }
+// The StackChan body routes IR TX to GPIO5 and IR RX to GPIO10.
+#ifndef MODDEF_STACKCHANIR_BUILTIN
+#define MODDEF_STACKCHANIR_BUILTIN 0
+#endif
+static int valid_pin(int pin, int built_in_pin) {
+    return pin == 1 || pin == 2 || (MODDEF_STACKCHANIR_BUILTIN && pin == built_in_pin);
+}
+void xs_archive_ir_builtin_available(xsMachine *the) {
+    xsmcSetBoolean(xsResult, MODDEF_STACKCHANIR_BUILTIN);
+}
 static rmt_channel_handle_t receiver;
 static QueueHandle_t received;
 static rmt_symbol_word_t symbols[512];
@@ -24,7 +33,7 @@ static void close_receiver(void) {
 void xs_archive_ir_close(xsMachine *the) { close_receiver(); }
 void xs_archive_ir_receive_start(xsMachine *the) {
     int pin = xsmcToInteger(xsArg(0));
-    if (!valid_pin(pin)) xsRangeError("IR requires external Port A GPIO 1/2");
+    if (!valid_pin(pin, 10)) xsRangeError("Invalid IR receive pin");
     close_receiver();
     received = xQueueCreate(1, sizeof(size_t));
     if (!received) xsUnknownError("IR memory unavailable");
@@ -56,7 +65,7 @@ void xs_archive_ir_transmit(xsMachine *the) {
     int pin=xsmcToInteger(xsArg(0)),carrier=xsmcToInteger(xsArg(2));
     void *data; xsUnsignedValue bytes;
     xsmcGetBufferReadable(xsArg(1),&data,&bytes);
-    if (!valid_pin(pin)||carrier<30000||carrier>56000||bytes<6||bytes>2048||bytes%2||receiver) xsRangeError("Invalid IR transmission");
+    if (!valid_pin(pin, 5)||carrier<30000||carrier>56000||bytes<6||bytes>2048||bytes%2||receiver) xsRangeError("Invalid IR transmission");
     uint16_t *durations=data; size_t n=bytes/2; uint32_t total=0;
     rmt_symbol_word_t tx[512]; memset(tx,0,sizeof(tx));
     for (size_t i=0;i<n;i++) {

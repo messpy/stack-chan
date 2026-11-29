@@ -17,7 +17,8 @@ function mock(settings,opts={}) {
       if(opts.failRead)throw Error('SD I/O failed')
       return settings
     },
-    getSettingsStatus:()=>({generation:opts.generation??7,loadError:opts.loadError??false,unreadableSlots:opts.unreadableSlots??0}),
+    enabled:()=>settings.chatMode===true,
+    getSettingsStatus:()=>({connected:true,generation:opts.generation??7,loadError:opts.loadError??false,unreadableSlots:opts.unreadableSlots??0}),
     setChatMode:on=>{events.push('chat:'+on);return {enabled:on}},
     setRecognitionMode:on=>{events.push('transcription:'+on);return {recognitionMode:on}},
     showConversationBalloon:message=>events.push('warning:'+message),

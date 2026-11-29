@@ -5,11 +5,13 @@ export function validateIR(record){
  if(typeof phrase!=='string'||phrase.length>60||phrase&&(!phrase.endsWith('して')||/[?？]|しない|しないで|するな|しなく|やめて/.test(phrase)))throw new Error('音声命令は「して」で終わる明確な命令にしてください');
  return {id:record.id,label:record.label,pulses:record.pulses.slice(),carrier:record.carrier,phrase};
 }
-export function createIRRemote({read,save,backend,available=()=>true,now=()=>Date.now()}){
+export function createIRRemote({read,save,backend,builtIn=false,available=()=>true,now=()=>Date.now()}){
  let learning=null,error='',last=null,lastSend=-Infinity,minuteSends=[];
  const data=()=>read()||{configured:false,commands:[]};
- const checked=()=>{const d=data();if(!d.configured||![1,2].includes(d.tx)||![1,2].includes(d.rx)||d.tx===d.rx)throw new Error('外付けIR送受信モジュールをPort Aへ接続・設定してください');return d;};
- const status=()=>({configured:data().configured===true,learning:learning?{id:learning.id,label:learning.label,until:learning.until}:null,error,last,commands:(data().commands||[]).map(({id,label,phrase})=>({id,label,phrase}))});
+ const external=d=>d.configured===true&&[1,2].includes(d.tx)&&[1,2].includes(d.rx)&&d.tx!==d.rx;
+ const connection=d=>external(d)&&d.mode!=='builtin'?{mode:'external',tx:d.tx,rx:d.rx}:builtIn?{mode:'builtin',tx:5,rx:10}:null;
+ const checked=()=>{const d=data(),pins=connection(d);if(!pins)throw new Error('外付けIR送受信モジュールをPort Aへ接続・設定してください');return {...d,...pins};};
+ const status=()=>({configured:!!connection(data()),mode:connection(data())?.mode||null,builtIn,learning:learning?{id:learning.id,label:learning.label,until:learning.until}:null,error,last,commands:(data().commands||[]).map(({id,label,phrase})=>({id,label,phrase}))});
  const cancel=()=>{backend.close();learning=null;return status();};
  function send(id){const d=checked(),record=validateIR((d.commands||[]).find(c=>c.id===id));
   if(learning||!available())throw new Error('本体の処理・学習が終わってから送信してください');
@@ -17,8 +19,12 @@ export function createIRRemote({read,save,backend,available=()=>true,now=()=>Dat
   lastSend=now();minuteSends.push(now());backend.transmit(d.tx,new Uint16Array(record.pulses).buffer,record.carrier);last={id,at:now(),state:'sent',applianceConfirmed:false};return status();
  }
  return {status,cancel,send,configure(args){
+  if(args.mode==='builtin'){
+   if(!builtIn||args.confirmed!==true)throw new Error('本体内蔵IRを使用できません');
+   cancel();save({...data(),mode:'builtin'});return status();
+  }
   if(args.confirmed!==true||![1,2].includes(args.tx)||![1,2].includes(args.rx)||args.tx===args.rx)throw new Error('Port Aの配線を確認してGPIO1/2を指定してください');
-  cancel();save({...data(),configured:true,tx:args.tx,rx:args.rx});return status();
+  cancel();save({...data(),configured:true,mode:'external',tx:args.tx,rx:args.rx});return status();
  },learn(args){const d=checked();if(learning||!available())throw new Error('本体で処理中です');if(!validId(args.id)||typeof args.label!=='string'||!args.label.trim()||args.label.length>40)throw new Error('登録名・IDを確認してください');if((d.commands||[]).length>=12&&!(d.commands||[]).some(c=>c.id===args.id))throw new Error('登録は12件までです');
   // Validate names/voice phrase before acquiring a hardware resource.
   validateIR({...args,pulses:[1000,1000,1000],carrier:38000});backend.receiveStart(d.rx);learning={id:args.id,label:args.label,phrase:args.phrase||'',until:now()+10000};error='';return status();

@@ -30,7 +30,7 @@ import {checkOllama} from 'archive-ollama';
 import {startAISettings} from 'archive-ai-settings';
 import Timer from 'timer';
 import {checkGemini} from 'archive-gemini-check';
-import {reconnectSavedWiFi} from 'archive-settings';
+import {reconnectSavedWiFi,saveWiFiProfile} from 'archive-settings';
 import {imageUploadCommand} from 'archive-image-upload';
 import {startWiFiDisplay,wifiDisplayStatus} from 'archive-wifi-display';
 import {analyzeJPEG,visionStatus} from 'archive-vision';
@@ -41,7 +41,7 @@ import {webTextTurn,microphoneIndicator,startDirectChat,directChatStatus,chatIdl
 import {recordMemory,history,deviceHistory,currentSpeaker,users,saveUser,memoryStatus,importLegacy,memoryFileStatus,preserveInvalidMemory} from 'archive-memory';
 import {startVolume,getVolume,setVolume,openVolume} from 'archive-volume';
 import {acceptAudioChunk} from 'archive-audio-upload';
-import {startSettings,openSettings,closeSettings,getSettingsStatus,vaultSelfTest,settingsHttpSelfTest,scanNearby} from 'archive-settings';
+import {startSettings,openSettings,closeSettings,getSettingsStatus,vaultSelfTest,settingsHttpSelfTest,scanNearby,openStartupWifi} from 'archive-settings';
 import {startDeviceTools,setAlarmDisplay,setAlarmMotion,callDeviceTool,listDeviceTools,reminderStatus} from 'archive-tools';
 import Time from 'time';
 import {getM5StackChanDriver} from 'm5stackchan-servo-driver';
@@ -68,6 +68,7 @@ function photoStage(phase,details={}){
   photoDiagnostics={...photoDiagnostics,phase,...details};
 }
 let lastError='';
+export {openStartupWifi};
 let audioUpload;
 let server;
 const folder='stackchan';
@@ -353,7 +354,7 @@ export function startArchive(robot) {
   globalThis.stackchanArchiveTranscript=archiveTranscript;
   globalThis.abort=(reason,exception)=>{try{writeUSB(JSON.stringify({event:'fatal',reason:String(reason),detail:String(exception).slice(0,300)}));}catch(_){};rebootUSB();return true;};
   bootHeap('before-lan-monitor');
-  monitor=createLANMonitor({robot,now:()=>Date.now(),repeat:(fn,ms)=>Timer.repeat(fn,ms),cancel:id=>Timer.clear(id),token:()=>randomHex(16),
+  monitor=createLANMonitor({robot,now:()=>Date.now(),repeat:(fn,ms)=>Timer.repeat(fn,ms),cancel:id=>Timer.clear(id),token:()=>randomHex(16),diagnostic:message=>trace(message),
     claim(){
       if(offlineStatus().playing||reminderStatus().ringing||(busy&&!directChatStatus().busy))throw new Error('本体で処理中です');
       const paused=pauseDirectChat();
@@ -376,7 +377,7 @@ export function startArchive(robot) {
     }
   });
   const koeact=createKoeAct({robot,pause:pauseDirectChat,resume:resumeDirectChat,claim:()=>{if(busy||photoActive||monitor.active||reminderStatus().ringing)return false;busy=true;return true;},release:()=>{busy=false;},canAct:()=>!reminderStatus().ringing&&!reminderStatus().items.some(r=>r.status==='pending')});
-  const irRemote=createIRRemote({read:()=>getSettings().irRemote,save:value=>changeSettings(data=>{data.irRemote=value;}),backend:irNative,available:()=>!busy&&!photoActive&&!monitor.active&&!directChatStatus().busy&&!reminderStatus().ringing});
+  const irRemote=createIRRemote({read:()=>getSettings().irRemote,save:value=>changeSettings(data=>{data.irRemote=value;}),backend:irNative,builtIn:irNative.builtInAvailable(),available:()=>!busy&&!photoActive&&!monitor.active&&!directChatStatus().busy&&!reminderStatus().ringing});
   globalThis.stackchanIRVoice=text=>{if(!irRemote.voice(text,true))return false;const paused=pauseDirectChat();try{return irRemote.voice(text);}finally{if(paused)resumeDirectChat();}};
   Timer.repeat(()=>irRemote.tick(),100);
   const textRequest=createTextRequest({run:webTextTurn});
@@ -443,6 +444,7 @@ export function startArchive(robot) {
       else if(request.op==='/monitor/start')result=monitor.start();
       else if(request.op==='/monitor/stop')result=await monitor.stop(request.args?.id);
       else if(request.op==='/monitor/status')result=monitor.status(request.args?.id);
+      else if(request.op==='/monitor/camera-error')result=monitor.cameraClientFailure(request.args?.id,request.args?.code,request.args?.httpStatus);
       else if(request.op==='/monitor/audio')result=monitor.audio(request.args?.id,request.args?.enabled);
       else if(request.op==='/monitor/command')result=await monitor.command(request.args?.id,request.args?.action,request.args?.arguments||{});
       else if(request.op.startsWith('/face/'))result=faceCommand(request.op.slice(6),request.args||{});
@@ -485,6 +487,7 @@ export function startArchive(robot) {
       else if(request.op==='/photo/status')result=photoStatus();
       else if(request.op==='/network/status')result=controlStatus();
       else if(request.op==='/wifi/reconnect')result=reconnectSavedWiFi();
+      else if(request.op==='/wifi/prefer')result=saveWiFiProfile({...request.args,prefer:true});
       else if(request.op==='/chat/ollama-test')result=await checkOllama();
       else if(request.op==='/chat/gemini-test')result=await checkGemini();
       else if(request.op==='/speaker/list')result=speakerList();

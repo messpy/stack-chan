@@ -54,6 +54,7 @@ export type SettingsViewState = Readonly<{
   language: SupportedLocale
   timezone: TimezoneId
   volume: number
+  startupWifiAtBoot?: boolean
 }>
 
 export type SettingsViewActions = Readonly<{
@@ -68,6 +69,7 @@ export type SettingsViewActions = Readonly<{
   selectLanguage(locale: SupportedLocale): void
   saveTimezone(timezone: TimezoneId): void
   saveVolume(volume: number): void
+  setStartupWifiAtBoot?(enabled: boolean): void
 }>
 
 export type SettingsViewContext = Readonly<{
@@ -323,6 +325,15 @@ const SettingsMenuView = {
                     appearance: 'row',
                     label: localize('settings.wifiTitle'),
                     onTap: () => context.actions.navigate(SettingsViewId.WIFI),
+                  },
+                  { left: 0, right: 0 },
+                ),
+                new ActionButton(
+                  {
+                    icon: 'wifi',
+                    appearance: 'row',
+                    label: localize(context.state.startupWifiAtBoot === false ? 'settings.startupWifiOff' : 'settings.startupWifiOn'),
+                    onTap: () => context.actions.setStartupWifiAtBoot?.(context.state.startupWifiAtBoot === false),
                   },
                   { left: 0, right: 0 },
                 ),

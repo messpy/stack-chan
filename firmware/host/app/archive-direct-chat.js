@@ -174,6 +174,7 @@ export function speakerList() {
   }
 }
 export function selectSpeaker(args, register = false) {
+  requireChatWiFi()
   modeChanged?.(true)
   closeChat()
   resetTranscripts()
@@ -452,13 +453,27 @@ export function configureDirectChat(value) {
   })
   return { configured: true }
 }
+function stopChatIfOffline() {
+  if (enabled() && !getSettingsStatus().connected) stopChatForWiFiLoss()
+}
+function stopChatForWiFiLoss() {
+  trace('[chat-wifi] action=disable result=offline\n')
+  setChatMode(false)
+}
+function requireChatWiFi() {
+  if (getSettingsStatus().connected) return
+  if (enabled()) stopChatForWiFiLoss()
+  trace('[chat-wifi] action=enable result=blocked reason=no-wifi\n')
+  throw new Error('オフラインのため、AIモードをオンにできません')
+}
 export function setChatMode(on) {
+  if (typeof on !== 'boolean') throw new Error('Invalid conversation mode')
+  if (on) requireChatWiFi()
   globalThis.stackchanIdleActivity?.('mode-change')
   trace('[action] chat_mode requested='+(on?'on':'off')+'\n')
   if(on&&chatProvider()==='gemini'&&!getSettings().api?.gemini)throw new Error('Gemini APIキーを保存してください')
   if (on && chatProvider() === 'ollama' && (!getSettings().api?.ollama || (!usesXiaoZhiRecognition()&&!getSettings().api?.gemini)))
     throw new Error('Ollama Cloudと音声用GeminiのAPIキーを保存してください')
-  if (typeof on !== 'boolean') throw new Error('Invalid conversation mode')
   if (on && (chatProvider() !== 'xiaozhi'&&!usesXiaoZhiRecognition() ? !getSettings().api?.gemini : !cloudConfig()?.cloudConsent))
     throw new Error(
       chatProvider() === 'gemini' ? '設定ページでGemini APIキーを保存してください' : '会話の初期登録が必要です',
@@ -733,6 +748,10 @@ async function connect() {
   if (memoryRetryStopped || nativeReleaseBlocked || automaticOfflineSuspended || cameraSuspensions>0 || connecting || chat || !running()) return
   if (enrollment.phase === 'confirming') return
   if (!getSettingsStatus().connected) {
+    if (enabled()) {
+      stopChatForWiFiLoss()
+      return
+    }
     state = 'waiting'
     error = '本体のWi-Fi接続を待っています。'
     return
@@ -1283,6 +1302,7 @@ export async function provisionDirectChat() {
   return { configured: true }
 }
 export function requestListening(){
+  requireChatWiFi()
   globalThis.stackchanIdleActivity?.('listen-request')
   robot.hideBalloon()
   lastSubtitle=''
@@ -1366,12 +1386,15 @@ async function restoreConversationOnBoot(onBoot) {
       trace('[boot-mode] restore blocked conflicting settings\n')
       return
     }
+    trace('[chat-wifi] action=boot connected='+storage.connected+' enabled='+enabled()+'\n')
     if(saved.transcriptionMode===true) {
       setRecognitionMode(true)
       trace('[boot-mode] restored transcription ON\n')
     } else if(saved.chatMode===true) {
-      setChatMode(true)
-      trace('[boot-mode] restored conversation ON\n')
+      if (storage.connected) {
+        setChatMode(true)
+        trace('[boot-mode] restored conversation ON\n')
+      } else stopChatIfOffline()
     } else {
       trace('[boot-mode] restored explicit OFF\n')
     }
@@ -1405,7 +1428,13 @@ export function startDirectChat(context, saveTranscript, acquire, done, captureP
   startSpeakerChooser(robot, {
     list: speakerList,
     select: (args) => selectSpeaker(args),
-    registration: () => {setChatMode(false);setChatMode(true);robot.ui.showFace();void connect()},
+    registration: () => {
+      requireChatWiFi()
+      setChatMode(false)
+      setChatMode(true)
+      robot.ui.showFace()
+      void connect()
+    },
     confirm: confirmVoiceRegistration,
     retry: beginVoiceRegistration,
     cancel: cancelVoiceRegistration,
@@ -1448,8 +1477,9 @@ export function startDirectChat(context, saveTranscript, acquire, done, captureP
                 onTap: () => {
                   try {
                     setChatMode(!enabled())
+                    notice.string = providerNotice()
                   } catch (e) {
-                    showConversationBalloon(String(e.message || '会話設定を確認してください'))
+                    notice.string = String(e.message || '会話設定を確認してください')
                   }
                 },
               },
@@ -1479,6 +1509,7 @@ export function startDirectChat(context, saveTranscript, acquire, done, captureP
   // Restore saved conversation mode; credentials must not turn an explicit OFF on.
   Timer.set(()=>restoreConversationOnBoot(onBoot),1000)
   Timer.repeat(() => {
+    stopChatIfOffline()
     if (automaticOfflineSuspended || nativeReleaseBlocked || cameraSuspensions>0 || !running()) return
     if (chat) {
       if (signature() !== connectionSignature) {

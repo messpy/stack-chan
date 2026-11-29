@@ -16,11 +16,22 @@ export function startFeatureUI(robot,{schedule,watch,ir,koeact}){
  }});
  robot.ui.miniApps.register({id:'archive-ir',title:'赤外線リモコン',create(){
   const root=page(),note=label(root,0),detail=label(root,27),item=label(root,58);let selected=0;
-  const render=()=>{const s=ir.status();note.string=s.configured?'赤外線リモコン':'外付けIRの接続設定が必要です';detail.string=s.learning?'受信待ち（10秒）':s.error||'設定・登録はスマホ操作から';const rows=s.commands;selected=rows.length?selected%rows.length:0;item.string=rows[selected]?.label||'登録なし';};
+  const render=()=>{const s=ir.status();note.string=s.mode==='builtin'?'本体内蔵IR':s.configured?'外付けIR':'外付けIRの接続設定が必要です';detail.string=s.learning?'10秒以内にリモコンを押してください':s.error||'学習・送信するボタンを選択';const rows=s.commands;item.string=rows.length?rows[selected%rows.length].label:'登録なし';};
   button(root,'次のボタン',()=>{selected++;render();},{left:8,right:8,top:91,height:30});
-  button(root,'試送信',()=>{const s=ir.status();ir.send(s.commands[selected]?.id);render();},{left:8,right:8,top:126,height:30});
-  button(root,'スマホで設定',()=>robot.ui.application.behavior.launchMiniApp('archive-control'),{left:8,right:8,top:162,height:30});
-  render();const timer=Timer.repeat(render,500);return {content:root,dispose(){Timer.clear(timer);}};
+  button(root,'学習',()=>{
+  const s=ir.status();
+  if(s.learning){ir.cancel();render();return;}
+  if(s.commands.length>=12)throw new Error('登録は12件までです');
+  let slot=1;
+  while(s.commands.some(command=>command.id==='button-'+slot))slot++;
+  selected=s.commands.length;
+  ir.learn({id:'button-'+slot,label:'ボタン '+slot});render();
+ },{left:8,width:145,top:162,height:30});
+ button(root,'試送信',()=>{const s=ir.status();ir.send(s.commands[selected%s.commands.length]?.id);render();},{left:8,right:8,top:126,height:30});
+  button(root,'内蔵IRに切替',()=>{
+  ir.configure({mode:'builtin',confirmed:true});render();
+ },{right:8,width:145,top:162,height:30});
+  render();const timer=Timer.repeat(render,500);return {content:root,dispose(){Timer.clear(timer);if(ir.status().learning)ir.cancel();}};
  }});
  robot.ui.miniApps.register({id:'archive-ai-schedule',title:'AIスケジュール',create(){
   const root=page(),note=label(root,0),on=label(root,31),off=label(root,91),help=label(root,174,18);

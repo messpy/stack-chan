@@ -8,6 +8,7 @@ export type StartupSplashOptions = {
   message?: string
   onMods?: () => void
   onSettings?: () => void
+  onWiFi?: () => void
 }
 
 export type WiFiConnectionStatusOptions = {
@@ -157,7 +158,7 @@ export function showStartupSplash(options: StartupSplashOptions = {}): PiuApplic
     ],
   })
 
-  showActions([
+  const actions = [
     ...(options.onMods
       ? [
           new ActionButton(
@@ -167,7 +168,15 @@ export function showStartupSplash(options: StartupSplashOptions = {}): PiuApplic
               label: localize('mods.title'),
               onTap: options.onMods,
             },
-            { left: 8, width: 148 },
+            options.onWiFi ? { left: 4, width: 100 } : { left: 8, width: 148 },
+          ),
+        ]
+      : []),
+    ...(options.onWiFi
+      ? [
+          new ActionButton(
+            { name: 'startup:wifi', icon: 'wifi', label: localize('splash.wifi'), onTap: options.onWiFi },
+            { left: options.onMods ? 110 : 8, width: options.onMods ? 100 : 148 },
           ),
         ]
       : []),
@@ -178,9 +187,16 @@ export function showStartupSplash(options: StartupSplashOptions = {}): PiuApplic
         label: localize('settings.title'),
         onTap: options.onSettings,
       },
-      options.onMods ? { right: 8, width: 148 } : { left: 104, width: 112 },
+      options.onMods && options.onWiFi
+        ? { right: 4, width: 100 }
+        : options.onMods
+          ? { right: 8, width: 96 }
+          : options.onWiFi
+            ? { right: 8, width: 148 }
+            : { left: 104, width: 112 },
     ),
-  ])
+  ]
+  showActions(actions)
   return application
 }
 

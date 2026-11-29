@@ -5,7 +5,7 @@ import {test} from 'node:test'
 
 const file=new URL('../../host/app/archive-direct-chat.js',import.meta.url)
 const source=fs.readFileSync(file,'utf8')
-const start=source.indexOf('export function setChatMode(on) {')
+const start=source.indexOf('function stopChatIfOffline() {')
 const end=source.indexOf('export function setRecognitionMode(on)',start)
 assert.ok(start>=0&&end>start,'setChatMode implementation is present')
 const implementation=source.slice(start,end).replace('export function','function')
@@ -14,7 +14,7 @@ function harness(initial,failWrite=false,failMode=false){
   const settings={chatMode:initial,transcriptionMode:false,directChat:{cloudConsent:true}}
   const events=[]
   const context={
-    getSettings:()=>settings,chatProvider:()=> 'xiaozhi',cloudConfig:()=>settings.directChat,
+    getSettings:()=>settings,getSettingsStatus:()=>({connected:true}),chatProvider:()=> 'xiaozhi',cloudConfig:()=>settings.directChat,
     enabled:()=>settings.chatMode===true,recognitionMode:()=>settings.transcriptionMode===true,modeChanged:on=>{events.push('mode:'+on);if(failMode)throw Error('audio handoff blocked')},
     changeSettings:change=>{events.push('write');if(failWrite)throw Error('SD unavailable');change(settings)},
     chatSaveFailedOff:false,recognitionSaveFailedOff:false,
@@ -43,7 +43,7 @@ test('failed audio handoff rolls back persisted ON preference',()=>{
   const settings={chatMode:false,transcriptionMode:false,directChat:{cloudConsent:true}}
   const events=[]
   const context={
-    getSettings:()=>settings,chatProvider:()=> 'xiaozhi',cloudConfig:()=>settings.directChat,
+    getSettings:()=>settings,getSettingsStatus:()=>({connected:true}),chatProvider:()=> 'xiaozhi',cloudConfig:()=>settings.directChat,
     enabled:()=>settings.chatMode===true,recognitionMode:()=>false,
     modeChanged:()=>{events.push('mode');throw Error('local speech busy')},
     changeSettings:change=>{events.push('write');change(settings)},
