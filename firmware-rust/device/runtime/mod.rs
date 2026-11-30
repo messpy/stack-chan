@@ -2,6 +2,7 @@
 mod sound;
 mod touch;
 pub mod head;
+pub mod ir;
 pub use sound::audio;
 pub use touch::input;
 use core::cell::RefCell;

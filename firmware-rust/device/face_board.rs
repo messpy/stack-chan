@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn init_face_only() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>) {
+pub fn init_face_only() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::super_runtime::ir::Parts>) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -27,7 +27,10 @@ pub fn init_face_only() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'
             None
         }
     } else {None};
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head)
+    let ir=if crate::super_network::config::IR_TX_PIN!=0 {
+        Some(crate::super_runtime::ir::Parts(peripherals.RMT,peripherals.GPIO1,peripherals.GPIO2))
+    }else{None};
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir)
 }
 
 impl ScsHead {

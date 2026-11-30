@@ -1,4 +1,4 @@
-//! Validation and throttling from archive-ir.js; no RMT or GPIO implementation.
+//! Validation and throttling from archive-ir.js; hardware adapter is in device/runtime/ir.rs.
 use crate::Error;
 pub const MAX_COMMANDS: usize = 12;
 pub const LEARN_TIMEOUT_MS: u64 = 10_000;
@@ -52,3 +52,5 @@ mod tests {
         assert_eq!(l.reserve(60001,true,false,true),Err(Error::RateLimited));
     }
 }
+
+pub mod frame;

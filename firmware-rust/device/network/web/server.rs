@@ -41,8 +41,9 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let mut body=heapless::String::<512>::new();
             let local=super_runtime::status();
             let (head_state,head_direction)=super_runtime::head::status();
+            let (ir_state,ir_count)=super_runtime::ir::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
-            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\"}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction);
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count);
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
@@ -54,6 +55,9 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Volume(v))=>action_result(socket,super_runtime::set_volume(v)).await,
         Ok(Route::TestSound)=>action_result(socket,super_runtime::request_sound()).await,
         Ok(Route::Head(d))=>action_result(socket,super_runtime::head::request(d)).await,
+        Ok(Route::IrLearn)=>action_result(socket,super_runtime::ir::learn()).await,
+        Ok(Route::IrSend)=>action_result(socket,super_runtime::ir::send()).await,
+        Ok(Route::IrClear)=>action_result(socket,super_runtime::ir::clear()).await,
         Err(e) => {
             let (status,body)=match e {
                 Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),

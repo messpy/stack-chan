@@ -13,7 +13,7 @@ No automatic flash or merge. Source implementation, CI and hardware acceptance a
 | Wi-Fi | STA/AP profiles, DHCP | runtime switch, scan, secure settings, NTP |
 | Web | authenticated AP expression/local controls | full settings, storage, session/transport review |
 | Servo | opt-in calibrated five-direction AP control, bounded readback | real calibration/power, safe limits, idle/touch/alarm motion |
-| IR | validation and limiter | RMT TX/RX, learning, storage, multi-frame, measurements |
+| IR | opt-in async RMT TX/RX, single volatile frame and AP controls | real wiring/waveform, multi-frame, 12 records, storage, voice commands |
 | Camera/vision | image analysis | native sensor, capture, monitoring, vision API/UI |
 | STT/KoeAct/enrollment | interface, text commands | mic, local model, providers, enrollment |
 | TTS | interface | local speech assets, online backend, streaming |

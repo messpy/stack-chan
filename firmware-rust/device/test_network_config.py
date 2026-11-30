@@ -26,5 +26,11 @@ class ConfigTests(unittest.TestCase):
         for invalid in ("true",1,None):
             with self.assertRaises(ValueError):
                 parse(dict(base,servo_enabled=invalid))
+    def test_ir_wiring(self):
+        base=dict(mode="off",ssid="",password="")
+        self.assertEqual(parse(dict(base,ir_tx_pin=2,ir_rx_pin=1,ir_confirmed=True))[0],"off")
+        for fields in (dict(ir_tx_pin=1,ir_rx_pin=1,ir_confirmed=True),dict(ir_tx_pin=1,ir_rx_pin=2),dict(ir_tx_pin=3,ir_rx_pin=2,ir_confirmed=True)):
+            with self.assertRaises(ValueError):
+                parse(dict(base,**fields))
 if __name__=="__main__":
     unittest.main()

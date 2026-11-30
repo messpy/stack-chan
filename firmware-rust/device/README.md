@@ -180,3 +180,20 @@ no automatic follow, idle motion or alarm motion. A servo readback is not
 physical visual verification. Actual dock revision, individual calibration,
 power behavior, obstacle clearance and mechanics must be checked before
 first opt-in write; no hardware test has been performed.
+
+## IR experimental RMT path
+Default disabled. Private configuration requires ir_confirmed=true,
+ir_tx_pin and ir_rx_pin (distinct GPIO1/2). Confirm the actual external
+Port A transmitter/receiver wiring and electrical compatibility before
+enabling. No other pins or automatic IR transmission. AP fixture builds
+both opt-in servo and IR, never flash dummy credentials.
+Async RMT channel 0 TX / 4 RX, source clock 80 MHz, 1 us pulse timing,
+filter threshold 80 source ticks (fits 8 bits), 15 ms idle boundary,
+10 s receive deadline, 500 ms send deadline. 38 kHz assumed carrier
+(not measured); TX carrier counts 702/1403 (~33% duty). Learn one frame
+into one volatile RAM slot; previous valid frame retained on failed
+capture. Capture buffer 192 symbols (reject full buffer), strict polarity
+and duration validation. No persistent storage or multi-frame repeats.
+Authenticated AP learn/send/clear only. Limit 500 ms between sends,
+20 per 60 s. Verify actual RX/TX waveform and appliance response on
+hardware; driver success does not establish emitted light or response.

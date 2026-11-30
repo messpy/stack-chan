@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 def parse(data):
-    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "web_token", "servo_enabled"}:
+    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "web_token", "servo_enabled", "ir_tx_pin", "ir_rx_pin", "ir_confirmed"}:
         raise ValueError("expected mode, ssid, password")
     mode, ssid, password = (data[k] for k in ("mode", "ssid", "password"))
     if not all(isinstance(x, str) for x in (mode, ssid, password)):
@@ -24,6 +24,11 @@ def parse(data):
         raise ValueError("web_token must be 32 lowercase hex characters in AP mode")
     if type(data.get("servo_enabled", False)) is not bool:
         raise ValueError("servo_enabled must be boolean")
+    tx,rx,confirmed=(data.get("ir_tx_pin",0),data.get("ir_rx_pin",0),data.get("ir_confirmed",False))
+    if type(tx) is not int or type(rx) is not int or type(confirmed) is not bool:
+        raise ValueError("invalid IR pin fields")
+    if (tx,rx,confirmed)!=(0,0,False) and not (confirmed and (tx,rx) in ((1,2),(2,1))):
+        raise ValueError("IR requires confirmed distinct GPIO1/2")
     return mode, ssid, password
 
 def rust_string(value):
@@ -53,6 +58,7 @@ def generate(path, source=None, fixture=None):
     if fixture == "ap":
         data["web_token"] = "0123456789abcdef0123456789abcdef"
         data["servo_enabled"] = True
+        data.update(ir_tx_pin=1,ir_rx_pin=2,ir_confirmed=True)
     mode, ssid, password = parse(data)
     variant={"off":"Off","station":"Station","ap":"AccessPoint"}[mode]
     text = "use stackchan_super_core::network::wifi::Mode;\n"
@@ -61,6 +67,7 @@ def generate(path, source=None, fixture=None):
     text += f"pub const PASSWORD: &str = {rust_string(password)};\n"
     text += f"pub const WEB_TOKEN: &str = {rust_string(data.get('web_token', ''))};\n"
     text += "pub const SERVO_ENABLED: bool = " + str(data.get("servo_enabled", False)).lower() + ";\n"
+    text += f"pub const IR_TX_PIN: u8 = {data.get('ir_tx_pin',0)};\n"
     Path(path).write_text(text)
     Path(path).chmod(0o600)
     return mode

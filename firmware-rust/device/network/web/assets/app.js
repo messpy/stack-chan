@@ -1,10 +1,10 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let token="",busy=false,authenticated=false,speaker=false,headReady=false;
+let token="",busy=false,authenticated=false,speaker=false,headReady=false,irReady=false,irStored=false;
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady);for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady);for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 async function request(path,method="GET"){
   const response=await fetch(path,{method,headers:{"X-Stackchan-Token":token},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(7000)});
   if(!response.ok)throw new Error("HTTP "+response.status);
@@ -13,6 +13,8 @@ async function request(path,method="GET"){
 async function status(){
   const state=await request("/api/status");
   speaker=state.speaker===true;
+  irReady=!["Disabled","Learning","Sending"].includes(state.ir_state)&&typeof state.ir_state==="string";irStored=state.ir_count>0;
+  $("irStatus").textContent=state.ir_state+" · パルス "+state.ir_count;
   headReady=["Ready","PositionReadback"].includes(state.head_state);
   $("headStatus").textContent=state.head_state+" · "+state.head_direction;
   $("timerStatus").textContent=state.timer+" · 残り "+state.remaining_seconds+" 秒";
@@ -46,4 +48,7 @@ $("timerStop").addEventListener("click",()=>localAction("/api/timer/stop"));
 $("volumeApply").addEventListener("click",()=>{const n=Number($("volume").value);if(Number.isInteger(n)&&n>=0&&n<=100)localAction("/api/volume/"+n);});
 $("soundTest").addEventListener("click",()=>localAction("/api/sound/test"));
 headButtons.forEach(b=>b.addEventListener("click",()=>localAction("/api/head/"+b.dataset.head)));
+$("irLearn").addEventListener("click",()=>localAction("/api/ir/learn"));
+$("irSend").addEventListener("click",()=>localAction("/api/ir/send"));
+$("irClear").addEventListener("click",()=>localAction("/api/ir/clear"));
 setInterval(()=>{if(authenticated&&!busy)run(status);},3000);
