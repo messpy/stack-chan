@@ -21,6 +21,7 @@ class UpdateStatusTests(unittest.TestCase):
             (root / 'scripts/patch-audio-input-ring.py').write_text('print("SDK audio ring fixture")\n')
             (root / 'scripts/patch-worker-task-start.py').write_text('print("SDK worker allocation fixture")\n')
             (root / 'scripts/patch-audioout-callback-lifetime.py').write_text('print("SDK audio callback fixture")\n')
+            (root / 'scripts/patch-moddable-camera.sh').write_text('echo "SDK camera fixture"\n')
             binary = root / 'bin'
             binary.mkdir()
             npm = binary / 'npm'

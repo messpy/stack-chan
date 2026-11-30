@@ -1,0 +1,229 @@
+diff --git a/modules/io/imagein/camera/esp32/camera.c b/modules/io/imagein/camera/esp32/camera.c
+index c8951e8..3642594 100644
+--- a/modules/io/imagein/camera/esp32/camera.c
++++ b/modules/io/imagein/camera/esp32/camera.c
+@@ -80,7 +80,8 @@ struct CameraFrameRecord {
+ typedef struct CameraFrameRecord CameraFrameRecord;
+ typedef struct CameraFrameRecord *CameraFrame;
+ 
+-#define kCameraFrameCount (3)
++/* STACKCHAN_CORE_S3_CAMERA_2FB: CoreS3 stills use two PSRAM frame buffers. */
++#define kCameraFrameCount (2)
+ 
+ struct CameraRecord {
+ 	xsMachine	*the;
+@@ -92,7 +93,7 @@ struct CameraRecord {
+ 
+ 	SemaphoreHandle_t	mutex;
+ 	TaskHandle_t		task;
+-	uint8_t				state;
++	volatile uint8_t	state;
+ 	uint8_t				calling;
+ 
+ 	uint8_t		swap16;
+@@ -176,9 +177,9 @@ static camera_config_t camera_config = {
+ 	.frame_size = FRAMESIZE_VGA,
+ 
+ 	.jpeg_quality = MODDEF_CAMERA_JPEG_QUALITY,
+-	.fb_count = 3,
++	.fb_count = 2,
+ 	.fb_location = CAMERA_FB_IN_PSRAM,
+-	.grab_mode = CAMERA_GRAB_LATEST,		// vs. CAMERA_GRAB_WHEN_EMPTY
++	.grab_mode = CAMERA_GRAB_WHEN_EMPTY,
+ 	.sccb_i2c_port = MODDEF_CAMERA_I2C_PORT
+ };
+ 
+@@ -196,33 +197,40 @@ static void deliverCallbacks(void *the, void *refcon, uint8_t *message, uint16_t
+ 	Camera camera = refcon;
+ 
+ 	if (kStateTerminated == camera->state) {
+-		xs_camera_destructor(camera);		//@@??
++		xs_camera_destructor(camera);
+ 		return;
+ 	}
+ 
+-	if (kStateRunning != camera->state)
+-		return;
++	if (kStateRunning == camera->state) {
++		CameraFrame frame = NULL;
++		uint32_t byteLength = 0;
++		int i;
+ 
+-	// byte length of the frame read() returns next: the earliest ready frame
+-	CameraFrame frame = NULL;
+-	uint32_t byteLength = 0;
+-	int i;
++		xSemaphoreTake(camera->mutex, portMAX_DELAY);
++		for (i = 0; i < kCameraFrameCount; i++) {
++			if (kCameraStateReady != camera->frames[i].state)
++				continue;
++			if ((NULL == frame) || (frame->id > camera->frames[i].id))
++				frame = &camera->frames[i];
++		}
++		if (frame)
++			byteLength = frame->dataLength;
++		xSemaphoreGive(camera->mutex);
+ 
+-	xSemaphoreTake(camera->mutex, portMAX_DELAY);
+-	for (i = 0; i < kCameraFrameCount; i++) {
+-		if (kCameraStateReady != camera->frames[i].state)
+-			continue;
+-		if ((NULL == frame) || (frame->id > camera->frames[i].id))
+-			frame = &camera->frames[i];
++		xsBeginHost(the);
++		xsCallFunction1(xsReference(camera->onReadable), camera->object, xsInteger(byteLength));
++		xsEndHost(the);
+ 	}
+-	if (frame)
+-		byteLength = frame->dataLength;
+-	xSemaphoreGive(camera->mutex);
+ 
+-	xsBeginHost(the);
+-		xsCallFunction1(xsReference(camera->onReadable), camera->object, xsInteger(byteLength));
+-	xsEndHost(the);
++	// close() can also run inside onReadable. In that case the producer
++	// has exited but this callback still owns the CameraRecord.
++	if (kStateTerminated == camera->state) {
++		xs_camera_destructor(camera);
++		return;
++	}
++	xSemaphoreTake(camera->mutex, portMAX_DELAY);
+ 	camera->calling = 0;
++	xSemaphoreGive(camera->mutex);
+ }
+ 
+ static void cameraLoop(void *pvParameter)
+@@ -237,20 +245,26 @@ static void cameraLoop(void *pvParameter)
+ 	}
+ 
+ 	while (true) {
+-		if (kStateClosing == camera->state) {
+-			xSemaphoreTake(camera->mutex, portMAX_DELAY);
+-			break;
+-		}
+-
+-		if (kStateStopping == camera->state) {
+-			running = 0;
+-			camera->state = kStateIdle;
++		if (kStateInitializing != camera->state) {
++			uint32_t command;
++			// Poll while capturing, including when all frames are leased.
++			// Waiting only in the idle state strands stop/close notifications.
++			if (xTaskNotifyWait(0, 0, &command, running ? 0 : portMAX_DELAY)) {
++				if (kStateClosing == command) {
++					xSemaphoreTake(camera->mutex, portMAX_DELAY);
++					break;
++				}
++				running = kStateRunning == command;
++				camera->state = running ? kStateRunning : kStateIdle;
++			}
+ 		}
+ 
+ 		if (running || (kStateInitializing == camera->state)) {
+ 			camera_fb_t *fb = esp_camera_fb_get();
+ 			CameraFrame frame = NULL;
+ 			int i;
++			if (!fb)
++				continue;
+ 
+ 			if (!camera->width) {
+ 				camera->state = kStateIdle;	// was kStateInitializing
+@@ -298,31 +312,28 @@ static void cameraLoop(void *pvParameter)
+ 				}
+ 			}
+ 
++			xSemaphoreTake(camera->mutex, portMAX_DELAY);
+ 			frame->fb = fb;
+ 			frame->data = fb->buf;
+ 			frame->dataLength = fb->len;
+ 			frame->state = kCameraStateReady;
+-
+-			if (camera->onReadable) {
++			uint8_t notify = camera->onReadable && !camera->calling;
++			if (notify)
+ 				camera->calling = 1;
+-				modMessagePostToMachine(camera->the, C_NULL, 0, deliverCallbacks, camera);
+-			}
+-		}
+-
+-		if (kStateIdle == camera->state || !running) {
+-			uint32_t newState;
+-			xTaskNotifyWait(0, 0, &newState, portMAX_DELAY);
++			xSemaphoreGive(camera->mutex);
+ 
+-			if (kStateRunning == newState)
+-				running = 1;
+-			camera->state = newState;
++			// A single pending callback owns the record if close() runs.
++			if (notify && modMessagePostToMachine(camera->the, C_NULL, 0, deliverCallbacks, camera)) {
++				xSemaphoreTake(camera->mutex, portMAX_DELAY);
++				camera->calling = 0;
++				xSemaphoreGive(camera->mutex);
++			}
+ 		}
+ 	}
+ 
+ bail:
+ 	esp_camera_deinit();
+ 
+-	camera->task = NULL;
+ 	xSemaphoreGive(camera->mutex);
+ 	camera->state = kStateTerminated;
+ 	vTaskDelete(NULL);
+@@ -436,36 +447,36 @@ void xs_camera_constructor(xsMachine *the)
+ 		xsUnknownError("camera init failed");
+ }
+ 
+-void xs_camera_destructor(void *it)
++static void shutdownCamera(Camera camera)
+ {
+-	if (it) {
+-		Camera camera = it;
+-
+-		if (camera->task) {
+-			xTaskNotify(camera->task, kStateClosing, eSetValueWithOverwrite);
+-			while (kStateTerminated != camera->state)
+-				modDelayMilliseconds(1);
+-
+-			vSemaphoreDelete(camera->mutex);
+-		}
++	if (camera->task && kStateTerminated != camera->state)
++		xTaskNotify(camera->task, kStateClosing, eSetValueWithOverwrite);
++	while (kStateTerminated != camera->state)
++		modDelayMilliseconds(1);
++}
+ 
+-		c_free(camera);
+-	}
++void xs_camera_destructor(void *it)
++{
++	Camera camera = it;
++	if (!camera)
++		return;
++	if (camera->task && kStateTerminated != camera->state)
++		shutdownCamera(camera);
++	if (camera->mutex)
++		vSemaphoreDelete(camera->mutex);
++	c_free(camera);
+ }
+ 
+ void xs_camera_close(xsMachine *the)
+ {
+ 	Camera camera = xsmcGetHostData(xsThis);
+-	if ((camera) && xsmcGetHostDataValidate(xsThis, (void *)&xsCameraHooks)) {
+-	//@@ detach host buffers
+-	//@@ free frameBuffers
+-
++	if (camera && xsmcGetHostDataValidate(xsThis, (void *)&xsCameraHooks)) {
+ 		xsmcSetHostData(xsThis, NULL);
+ 		xsmcSetHostDestructor(xsThis, NULL);
+ 		xsForget(camera->object);
+-		if (camera->calling)
+-			camera->calling = 0;
+-		else
++		if (camera->task)
++			shutdownCamera(camera);
++		if (!camera->calling)
+ 			xs_camera_destructor(camera);
+ 	}
+ }
