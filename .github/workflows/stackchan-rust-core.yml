@@ -1,0 +1,25 @@
+name: StackChan Rust core
+on:
+  push:
+    branches: [stackchansuperrust]
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-core.yml'
+  pull_request:
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-core.yml'
+permissions:
+  contents: read
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Rust toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Run Rust unit tests
+        run: cargo +1.85.0 test --manifest-path firmware-rust/Cargo.toml
+      - name: Check release library
+        run: cargo +1.85.0 check --manifest-path firmware-rust/Cargo.toml --release
