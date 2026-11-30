@@ -80,6 +80,9 @@ def main():
     bsp_text = bsp.read_text()
     if "pub fn init_face_only(" in bsp_text:
         raise ValueError("face-only BSP already present")
+    # The reference BSP enables torque during probe. Our opted-in profile only
+    # probes at boot; a deliberate command sets the goal and requests torque.
+    bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
     bsp.write_text(bsp_text + "\n" + (root / "device/face_board.rs").read_text())
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::init_face_only;\n')
     shutil.copy2(root / "device/face_main.rs", main_rs)
@@ -87,7 +90,7 @@ def main():
     shutil.copytree(root / "device/network", board / "src/super_network")
     shutil.copytree(root / "device/runtime", board / "src/super_runtime")
     mode = generate(board / "src/super_network/config.rs", source=value if opt=="--wifi-config" else None, fixture=value if opt=="--wifi-fixture" else None)
-    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; local touch/tone/timer; no servo/persistent writes")
+    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; local touch/tone/timer; opt-in servo; no persistent writes")
 
 if __name__ == "__main__":
     try:

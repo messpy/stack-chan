@@ -20,5 +20,11 @@ class ConfigTests(unittest.TestCase):
                 parse(dict(base,web_token=token))
         with self.assertRaises(ValueError):
             parse(dict(base,mode="station",web_token="a"*32))
+    def test_servo_opt_in(self):
+        base=dict(mode="off",ssid="",password="")
+        self.assertEqual(parse(dict(base,servo_enabled=True))[0],"off")
+        for invalid in ("true",1,None):
+            with self.assertRaises(ValueError):
+                parse(dict(base,servo_enabled=invalid))
 if __name__=="__main__":
     unittest.main()

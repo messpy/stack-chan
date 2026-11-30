@@ -1,6 +1,7 @@
 //! Local application state and hardware adapters.
 mod sound;
 mod touch;
+pub mod head;
 pub use sound::audio;
 pub use touch::input;
 use core::cell::RefCell;

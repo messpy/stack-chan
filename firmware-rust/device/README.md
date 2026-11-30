@@ -162,3 +162,21 @@ two seconds for up to 30 seconds; a submitted 60ms tone may finish after stop.
 Hardware unavailable returns explicit error for audio requests.
 No TTS, daily alarms, servo movement or persistent writes. Startup profile
 is local. Verify physical sound, touch, memory and simultaneous Wi-Fi/LCD.
+
+## Opt-in calibrated servo prototype
+Default builds do not probe or power the servo bus. For an explicitly chosen
+private test build, set boolean servo_enabled=true in the local JSON.
+CI AP fixture compiles the opt-in path; never flash fixture credentials.
+CoreS3 UART GPIO6/7, SCS IDs 1/2, dedicated second-core task.
+Raw targets follow the existing stackchan-super calibration (pan zero 460,
+pitch zero 620; center tilt 665), not reference BSP center 512.
+Power/probe can energize hardware, but no torque-on or target command is
+issued during probe. Both axes must respond. Each authenticated AP move
+is restricted to one of five targets, bounded initial/target ranges and
+120-step maximum delta; expired requests are discarded. Commands use a
+500ms move duration, then read back both positions. Failure latches until
+restart, with best-effort torque release. Successful motion holds torque;
+no automatic follow, idle motion or alarm motion. A servo readback is not
+physical visual verification. Actual dock revision, individual calibration,
+power behavior, obstacle clearance and mechanics must be checked before
+first opt-in write; no hardware test has been performed.

@@ -1,5 +1,5 @@
 //! Independent Wi-Fi task. No cloud or persistent writes; authenticated HTTP only in AP mode.
-mod config;
+pub(crate) mod config;
 mod dhcp;
 mod station;
 mod access_point;

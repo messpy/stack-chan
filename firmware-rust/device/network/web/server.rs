@@ -40,8 +40,9 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let (requested,applied)=super_face::expression_status();
             let mut body=heapless::String::<512>::new();
             let local=super_runtime::status();
+            let (head_state,head_direction)=super_runtime::head::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
-            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\"}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound);
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\"}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction);
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
@@ -52,6 +53,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::StopTimer)=>{super_runtime::stop_timer();action_result(socket,Ok(())).await;},
         Ok(Route::Volume(v))=>action_result(socket,super_runtime::set_volume(v)).await,
         Ok(Route::TestSound)=>action_result(socket,super_runtime::request_sound()).await,
+        Ok(Route::Head(d))=>action_result(socket,super_runtime::head::request(d)).await,
         Err(e) => {
             let (status,body)=match e {
                 Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),

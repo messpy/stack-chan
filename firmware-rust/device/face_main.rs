@@ -14,13 +14,24 @@ mod super_face;
 mod super_network;
 mod super_runtime;
 esp_bootloader_esp_idf::esp_app_desc!();
+const HEAD_STACK_SIZE:usize=8192;
+static HEAD_STACK:StaticCell<esp_hal::system::Stack<HEAD_STACK_SIZE>>=StaticCell::new();
+static HEAD_EXECUTOR:StaticCell<esp_rtos::embassy::Executor>=StaticCell::new();
 static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 #[esp_hal::main]
 fn main() -> ! {
-    let (display, wifi, rng, touch, speaker) = board::init_face_only();
+    let (display, wifi, rng, touch, speaker, head) = board::init_face_only();
     super_runtime::init(speaker.is_some(),touch.is_some());
     info!("[startup] component=display state=done");
+    if let Some((parts,cpu,interrupt))=head {
+        let stack=HEAD_STACK.init(esp_hal::system::Stack::new());
+        esp_rtos::start_second_core(cpu,interrupt,stack,move || {
+            let driver=board::make_head(parts);
+            let executor=HEAD_EXECUTOR.init(esp_rtos::embassy::Executor::new());
+            executor.run(|s|s.spawn(super_runtime::head::run(driver).unwrap()))
+        });
+    }
     let executor = EXECUTOR.init(esp_rtos::embassy::Executor::new());
     executor.run(move |spawner| {
         spawner.spawn(super_face::render(display).unwrap());
