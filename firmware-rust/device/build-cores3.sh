@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Build only. Never invokes espflash or changes the connected device.
+if [ -t 1 ]; then clear; fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+STEP=preflight
+LOG=
+fatal() {
+    printf '[FATAL] STEP=%s REASON=%s\n' "$STEP" "$1" >&2
+    if [ -n "$LOG" ] && [ -f "$LOG" ]; then tail -60 "$LOG" >&2; printf '[INFO] LOG=%s\n' "$LOG" >&2; fi
+    if [ -t 0 ] && [ -t 1 ]; then read -r -p 'Enterで終了: ' _; fi
+    exit 1
+}
+for tool in git rustup cargo python3 sha256sum mktemp tee; do
+    command -v "$tool" >/dev/null || fatal "missing $tool"
+done
+[ "$#" -eq 0 ] || fatal "no arguments accepted (build only)"
+[ -z "${WIFI_SSID:-}" ] && [ -z "${WIFI_PASS:-}" ] || fatal "unset Wi-Fi build secrets"
+rustup run esp rustc --version || fatal "install Xtensa toolchain with espup"
+command -v xtensa-esp32s3-elf-gcc >/dev/null || command -v xtensa-esp-elf-gcc >/dev/null || fatal "source your espup-generated export-esp.sh"
+UPSTREAM=fd5c590df68ce2d28a93aa68dd1a4fcd9313d513
+mkdir -p "$ROOT/device/runs" || fatal "cannot create runs"
+RUN="$(mktemp -d "$ROOT/device/runs/build-XXXXXXXX")" || fatal "cannot create run"
+LOG="$RUN/build.log"
+echo "[INFO] RUN=$RUN"
+run() {
+    echo "[ACTION] STEP=$STEP"
+    "$@" 2>&1 | tee -a "$LOG"
+    local status=${PIPESTATUS[0]}
+    [ "$status" -eq 0 ] || fatal "exit=$status"
+}
+STEP=source
+run git clone --no-checkout https://github.com/ciniml/stackchan-rs.git "$RUN/upstream"
+run git -C "$RUN/upstream" checkout --detach "$UPSTREAM"
+[ "$(git -C "$RUN/upstream" rev-parse HEAD)" = "$UPSTREAM" ] || fatal "unexpected upstream commit"
+run git -C "$RUN/upstream" submodule update --init --recursive
+git -C "$RUN/upstream" submodule status --recursive > "$RUN/submodules.txt" || fatal "cannot record submodules"
+if grep -Eq '^[+U-]' "$RUN/submodules.txt"; then fatal "submodule checkout mismatch"; fi
+STEP=overlay
+run python3 "$ROOT/device/prepare.py" "$RUN/upstream" "$ROOT"
+STEP=build
+cd "$RUN/upstream/boards/m5stack" || fatal "missing board directory"
+# Never source upstream export-esp.sh: it contains a developer-specific path.
+run cargo +esp build --release --no-default-features --features cores3 --target xtensa-esp32s3-none-elf
+STEP=verify
+ELF="$PWD/target/xtensa-esp32s3-none-elf/release/stackchan-m5stack"
+[ -s "$ELF" ] || fatal "ELF not found"
+cp "$ELF" "$RUN/stackchan-super-rust-cores3.elf" || fatal "copy failed"
+cp Cargo.lock "$RUN/Cargo.lock" || fatal "lockfile missing"
+(cd "$RUN" && sha256sum stackchan-super-rust-cores3.elf Cargo.lock submodules.txt > SHA256SUMS && sha256sum -c SHA256SUMS) || fatal "checksum failure"
+echo "[INFO] BUILD PASS: $RUN/stackchan-super-rust-cores3.elf"
+echo "[INFO] No flash performed. Experimental offline image; not approved for production."

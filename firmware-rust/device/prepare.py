@@ -1,0 +1,79 @@
+"""Apply a fail-closed overlay to a disposable, pinned upstream checkout."""
+from pathlib import Path
+import shutil
+import sys
+
+def replace_once(text, old, new):
+    if text.count(old) != 1:
+        raise ValueError("unexpected upstream anchor: " + old[:100])
+    return text.replace(old, new, 1)
+
+def main():
+    if len(sys.argv) != 3:
+        raise ValueError("usage: prepare.py UPSTREAM CORE_ROOT")
+    upstream, root = map(lambda p: Path(p).resolve(), sys.argv[1:])
+    board = upstream / "boards/m5stack"
+    core = upstream / "super-core"
+    if core.exists():
+        raise ValueError("overlay already present; use a new checkout")
+    # Validate all anchors before changing files.
+    manifest = board / "Cargo.toml"
+    main_rs = board / "src/main.rs"
+    tasks = board / "src/tasks/mod.rs"
+    touch = board / "src/tasks/input.rs"
+    m = replace_once(manifest.read_text(), '[dependencies]\n',
+                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\n')
+    s = main_rs.read_text()
+    s = replace_once(s, "mod config;\n", "")
+    start = "    let mut config_store = config::ConfigStore::new(board.flash);"
+    end = "    // Real-time work goes to core 1:"
+    if s.count(start) != 1 or s.count(end) != 1:
+        raise ValueError("unexpected config block")
+    a, b = s.index(start), s.index(end)
+    if a >= b:
+        raise ValueError("invalid config block order")
+    s = s[:a] + '    shared_state::STATE.set_volume(50);\n    info!("StackChan Super Rust: offline prototype; no persistent settings or network");\n\n' + s[b:]
+    s = replace_once(s, 'use log::{info, warn};', 'use log::info;')
+    s = replace_once(s, 'shared_state::STATE.post_balloon("Rusty Stack-chan!");',
+                     'shared_state::STATE.post_balloon("右上を3秒押すと3分タイマー");')
+    s = replace_once(s, '''        spawner.spawn(
+            tasks::net::net(spawner, board.wifi, board.rng, config_store, saved_config).unwrap(),
+        );''', '''        spawner.spawn(tasks::local::local().unwrap());''')
+    t = replace_once(tasks.read_text(), "pub mod net;\npub mod portal;\n", "pub mod local;\n")
+    i = touch.read_text()
+    i = replace_once(i, "    let mut was_touching = false;", "    let mut was_touching = false;\n    let mut corner_since: Option<u64> = None;\n    let mut corner_fired = false;")
+    i = replace_once(i, "        match point {", '''        // Upper right corner is a deliberate three-second timer gesture.
+        // Consume it rather than commanding the head to move to an extreme.
+        let corner = point.as_ref().is_some_and(|p| p.x >= 280 && p.y <= 40);
+        if corner {
+            let now = Instant::now().as_millis();
+            let start = *corner_since.get_or_insert(now);
+            STATE.note_interaction(now as u32, INTERACT_HOLD_MS);
+            STATE.set_gaze(None);
+            was_touching = false;
+            last_posted = None;
+            if !corner_fired && now.saturating_sub(start) >= 3000 {
+                crate::tasks::local::request_toggle();
+                corner_fired = true;
+            }
+            continue;
+        }
+        // A continuous touch may not retrigger until the finger is lifted.
+        if point.is_none() { corner_fired = false; }
+        corner_since = None;
+
+        match point {''')
+    core.mkdir()
+    shutil.copy2(root / "Cargo.toml", core / "Cargo.toml")
+    shutil.copytree(root / "src", core / "src")
+    shutil.copy2(root / "device/local.rs", board / "src/tasks/local.rs")
+    for path, content in [(manifest,m),(main_rs,s),(tasks,t),(touch,i)]:
+        path.write_text(content)
+    print("[INFO] Overlay ready: network and raw config disabled; local timer integrated")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        print("[FATAL] STEP=overlay REASON=" + str(exc), file=sys.stderr)
+        sys.exit(1)

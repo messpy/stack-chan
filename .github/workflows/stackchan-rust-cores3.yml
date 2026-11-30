@@ -1,0 +1,44 @@
+name: StackChan Rust CoreS3 build
+on:
+  push:
+    branches: [stackchansuperrust]
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-cores3.yml'
+  pull_request:
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-cores3.yml'
+permissions:
+  contents: read
+jobs:
+  cross-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install verified espup
+        shell: bash
+        run: |
+          set -e
+          curl --fail --location --silent --show-error https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu -o "$RUNNER_TEMP/espup"
+          echo "f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0  $RUNNER_TEMP/espup" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/espup"
+          "$RUNNER_TEMP/espup" install --targets esp32s3 --export-file "$RUNNER_TEMP/export-esp.sh"
+      - name: Build offline CoreS3 prototype
+        shell: bash
+        run: |
+          source "$RUNNER_TEMP/export-esp.sh"
+          bash firmware-rust/device/build-cores3.sh
+      - name: Preserve build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stackchan-rust-cores3-build-evidence
+          path: |
+            firmware-rust/device/runs/*/build.log
+            firmware-rust/device/runs/*/submodules.txt
+            firmware-rust/device/runs/*/Cargo.lock
+            firmware-rust/device/runs/*/SHA256SUMS
+            firmware-rust/device/runs/*/stackchan-super-rust-cores3.elf
+          if-no-files-found: warn
