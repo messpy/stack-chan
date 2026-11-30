@@ -175,10 +175,25 @@ async function photo(robot,args={},fromConversation=false) {
   } finally {
     try { frame?.close?.(); } catch(error) { trace('[archive-camera] frame close failed\n'); }
     frame=undefined;
+    let cleanupError;
     try { await robot.camera.stop(); } catch(error) {
       trace('[archive-camera] stop failed\n');
-      if(!primaryError)throw error;
+      cleanupError=error;
     }
+    let beforeClose, afterClose;
+    try{beforeClose=markHeap('photo-camera-stopped',heapStatus(),trace).internalFree}catch(_){}
+    // Stop resumes shared touch input. Close releases the native camera and its DMA buffers
+    // before letting voice reconnect or starting image analysis.
+    try {
+      await robot.camera.close?.();
+      try{afterClose=markHeap('photo-camera-closed',heapStatus(),trace).internalFree}catch(_){}
+    } catch(error) {
+      trace('[archive-camera] close failed\n');
+      cleanupError??=error;
+    }
+    if(beforeClose!==undefined||afterClose!==undefined)
+      photoStage(photoDiagnostics.phase,{cameraReleaseMemory:{beforeClose,afterClose}});
+    if(cleanupError&&!primaryError)throw cleanupError;
   }
   if(args.analyze!==false) {
     photoStage('analysis');
