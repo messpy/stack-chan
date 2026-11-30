@@ -69,7 +69,18 @@ def main():
     shutil.copy2(root / "device/local.rs", board / "src/tasks/local.rs")
     for path, content in [(manifest,m),(main_rs,s),(tasks,t),(touch,i)]:
         path.write_text(content)
-    print("[INFO] Overlay ready: network and raw config disabled; local timer integrated")
+    # First milestone is deliberately face-only. Keep prior timer code available
+    # for future integration, but do not spawn it or activate any non-LCD task.
+    bsp = board / "src/board/cores3.rs"
+    bsp_mod = board / "src/board/mod.rs"
+    bsp_text = bsp.read_text()
+    if "pub fn init_face_only(" in bsp_text:
+        raise ValueError("face-only BSP already present")
+    bsp.write_text(bsp_text + "\n" + (root / "device/face_board.rs").read_text())
+    bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::init_face_only;\n')
+    shutil.copy2(root / "device/face_main.rs", main_rs)
+    shutil.copy2(root / "device/face_render.rs", board / "src/super_face.rs")
+    print("[INFO] Overlay ready: native SimpleFace, LCD-only startup, no servo/audio/network/config tasks")
 
 if __name__ == "__main__":
     try:

@@ -1,42 +1,50 @@
-# CoreS3 Rust device prototype
+# CoreS3 Rust — first boot / official SimpleFace milestone
 
-Build-only integration with ciniml/stackchan-rs at
+Pinned CoreS3 BSP from ciniml/stackchan-rs at
 fd5c590df68ce2d28a93aa68dd1a4fcd9313d513 (MIT OR Apache-2.0).
-The upstream repository and its exact submodules are cloned into a new
-ignored run directory; original license files are retained. The overlay
-adds the local core crate and local timer to the upstream Embassy tasks.
+Original upstream license files remain in each disposable checkout.
+The application entry point and SimpleFace renderer are Rust; no JS, XS or
+upstream avatar VM is used for the rendered face.
 
-## Build on Linux (kmac)
-Install espup and an ESP32-S3 Xtensa toolchain using the official esp-rs
-instructions, then source your own generated ~/export-esp.sh:
+## Build (Linux / kmac)
+
+Install the ESP32-S3 Xtensa toolchain according to the official guide:
 https://docs.espressif.com/projects/rust/book/getting-started/toolchain.html
 
     source "$HOME/export-esp.sh"
     bash firmware-rust/device/build-cores3.sh
 
-The script does not install packages, flash, erase, or open a serial port.
-It records the submodule versions, resolved Cargo.lock and SHA256 checksums.
-The upstream commit and submodules are pinned; the registry dependency
-resolution and toolchain are not yet fully pinned across separate runs.
+Build only; no serial open, flash, erase or install. Records log, upstream
+submodules, Cargo.lock, ELF and checksums. The registry dependency resolution
+and toolchain are not fully pinned across separate runs.
 
-## Prototype functionality
-- Reference CoreS3 BSP: LCD/async DMA, reference avatar, touch, I2S tones,
-  lip sync and SCS servo tasks. These are upstream capabilities, not
-  verified on the user's official StackChan yet. Servo limits and dock
-  compatibility must be checked before any hardware test.
-- Long press the top-right 40x40 pixels for 3 seconds to start/stop a
-  local three-minute timer. On expiry, a short sound repeats every two
-  seconds for at most 30 seconds. Uses the migrated Rust Countdown.
-- No network startup, no persisted config/face loading or writing,
-  no raw NVS access through the removed config task, no cloud calls.
-  Upstream raw config uses 0x9000/0xA000 and is not compatible with the
-  original firmware; its unauthenticated HTTP API is also not acceptable
-  for production. Do not flash the reference build directly.
+## First boot scope
 
-## Not yet equivalent
-The face is the reference renderer, not verified identical to the official
-face. The timer gesture is an experimental UI, not the existing timer app.
-No Wi-Fi, microphone, camera, IR, SD, mini-apps, AI conversation, settings
-migration, or real Japanese TTS yet. No production partition/backup/restore
-procedure yet. Do not write this image to the device until hardware identity,
-servo/dock safety, partitions, backup and rollback are separately verified.
+- Initialize ESP32-S3, Embassy scheduler, I2C/PMIC and ILI9342 async DMA LCD.
+- Black 320x240 background; white SimpleFace eyes at (90,93), (230,96)
+  radius 8; mouth centered at (160,148), 90x8 closed and 50x58 open.
+  Values are sourced from current stackchan-super face behavior/eye/mouth
+  and default face state. Includes original eyelid emotion rules, blink,
+  six-second breathing and bounded gaze. Mouth pose supports 0..100;
+  no audio input or lip sync is active in this image.
+- Fixed 1440-byte scanline-band buffer, no full-screen frame allocation by
+  the application. Draw only when the quantized pose changes; DMA driver
+  has its own buffers. Startup first-frame marker means display transfer
+  returned success, not proof of physical appearance.
+- No servo power/probe, movement, speaker configuration, Wi-Fi, SD, raw
+  NVS access or settings migration. Board PMIC/IO-expander initialization
+  still uses reference BSP and requires compatibility review.
+- The previous timer prototype is retained in source but is not spawned.
+  Other features are intentionally inactive.
+
+## Acceptance before a hardware write
+
+CI must pass host tests and cross-build. Inspect ELF/checksums, board identity,
+flash/partition layout, backup and verified recovery with original firmware;
+never run existing TypeScript flash tooling on this ELF without adaptation.
+No automatic flash. Actual CoreS3 must be tested for serial startup stages,
+first-frame marker, physical screen orientation/appearance, animation,
+30-second heartbeat and stable operation. Source-derived geometry is not
+pixel-identical proof: Piu anti-aliasing, normal-distributed gaze and exact
+animation quantization are not reproduced. No official visual parity or
+hardware boot success is claimed until measured.
