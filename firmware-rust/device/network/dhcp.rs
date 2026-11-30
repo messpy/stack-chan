@@ -4,7 +4,7 @@ use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Ipv4Address, Stack};
 use log::{info, warn};
 
-/// AP address, also handed out as router + DNS (mirrors the esp-netif default).
+/// Local AP address, not advertised as a gateway or DNS server.
 pub const AP_ADDR: Ipv4Address = Ipv4Address::new(192, 168, 4, 1);
 
 const DHCP_SERVER_PORT: u16 = 67;

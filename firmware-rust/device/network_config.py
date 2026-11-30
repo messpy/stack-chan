@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 def parse(data):
-    if not isinstance(data, dict) or set(data) != {"mode", "ssid", "password"}:
+    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "web_token"}:
         raise ValueError("expected mode, ssid, password")
     mode, ssid, password = (data[k] for k in ("mode", "ssid", "password"))
     if not all(isinstance(x, str) for x in (mode, ssid, password)):
@@ -19,6 +19,9 @@ def parse(data):
               not any(ord(c)<32 or 127<=ord(c)<=159 for c in ssid) and
               8 <= len(password) <= 63 and all(32<=ord(c)<=126 for c in password)):
         raise ValueError("invalid WPA2 credentials")
+    token = data.get("web_token", "")
+    if not isinstance(token, str) or (token and (mode != "ap" or len(token) != 32 or any(c not in "0123456789abcdef" for c in token))):
+        raise ValueError("web_token must be 32 lowercase hex characters in AP mode")
     return mode, ssid, password
 
 def rust_string(value):
@@ -45,12 +48,15 @@ def generate(path, source=None, fixture=None):
         data = {"mode":fixture, "ssid":"StackWiFi-CI-NOT-FOR-USE", "password":"test-only-not-secret"}
     else:
         data = {"mode":"off", "ssid":"", "password":""}
+    if fixture == "ap":
+        data["web_token"] = "0123456789abcdef0123456789abcdef"
     mode, ssid, password = parse(data)
     variant={"off":"Off","station":"Station","ap":"AccessPoint"}[mode]
     text = "use stackchan_super_core::network::wifi::Mode;\n"
     text += f"pub const MODE: Mode = Mode::{variant};\n"
     text += f"pub const SSID: &str = {rust_string(ssid)};\n"
     text += f"pub const PASSWORD: &str = {rust_string(password)};\n"
+    text += f"pub const WEB_TOKEN: &str = {rust_string(data.get('web_token', ''))};\n"
     Path(path).write_text(text)
     Path(path).chmod(0o600)
     return mode

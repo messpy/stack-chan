@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StackChan Rust</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+<header><span class="eyebrow">STACKWIFI · LOCAL</span><h1>StackChan</h1><p>Rust コントロールパネル</p></header>
+<section><h2>接続</h2><label for="token">Web操作トークン</label><input id="token" type="password" maxlength="32" autocomplete="off" spellcheck="false" placeholder="32文字のトークン"><button id="connect" type="button">接続・状態確認</button><p id="status" role="status">未認証</p></section>
+<section><h2>表情</h2><p class="note">設定は一時的です。再起動で初期化されます。</p><div class="face" aria-hidden="true"><i></i><i></i><b></b></div><div class="buttons">
+<button data-emotion="neutral" disabled>通常</button><button data-emotion="happy" disabled>笑顔</button><button data-emotion="angry" disabled>怒り</button><button data-emotion="sad" disabled>悲しい</button><button data-emotion="sleepy" disabled>眠い</button>
+</div><dl><dt>要求した表情</dt><dd id="requested">—</dd><dt>描画完了</dt><dd id="applied">—</dd></dl></section>
+<footer>192.168.4.1 · AP専用 · 外部通信なし</footer>
+</main>
+</body></html>

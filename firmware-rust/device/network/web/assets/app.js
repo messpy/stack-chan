@@ -1,0 +1,36 @@
+"use strict";
+const $=id=>document.getElementById(id);
+let token="",busy=false,authenticated=false;
+const buttons=[...document.querySelectorAll("[data-emotion]")];
+const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
+function controls(){buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;}
+async function request(path,method="GET"){
+  const response=await fetch(path,{method,headers:{"X-Stackchan-Token":token},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(7000)});
+  if(!response.ok)throw new Error("HTTP "+response.status);
+  return response.json();
+}
+async function status(){
+  const state=await request("/api/status");
+  $("requested").textContent=names[state.requested]||"不明";
+  $("applied").textContent=names[state.applied]||"不明";
+  $("status").textContent=state.requested===state.applied?"接続中 · 描画確認済み":"接続中 · 描画反映待ち";
+}
+async function run(action){
+  if(busy)return;busy=true;controls();
+  try{await action();authenticated=true;}
+  catch(error){authenticated=false;$("status").textContent="接続・認証エラー: "+error.message;$("applied").textContent="未確認";}
+  finally{busy=false;controls();}
+}
+$("connect").addEventListener("click",()=>{
+  if(busy)return;
+  token=$("token").value.trim();$("token").value="";
+  if(!/^[0-9a-f]{32}$/.test(token)){authenticated=false;$("status").textContent="32文字の16進トークンが必要です";controls();return;}
+  run(status);
+});
+buttons.forEach(button=>button.addEventListener("click",()=>run(async()=>{
+  await request("/api/expression/"+button.dataset.emotion,"POST");
+  $("status").textContent="要求受付 · 描画反映待ち";
+  await new Promise(resolve=>setTimeout(resolve,350));
+  await status();
+})));
+setInterval(()=>{if(authenticated&&!busy)run(status);},3000);

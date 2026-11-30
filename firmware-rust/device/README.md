@@ -127,3 +127,28 @@ no internet routing, wildcard DNS, HTTP API or credential persistence.
 AP mode is explicitly selected, not automatically opened on STA failure.
 The face task runs independently; memory and scheduling behavior with Wi-Fi
 are not yet proven on hardware. Both profiles require physical tests.
+
+## AP-only web panel (Rust HTTP + browser HTML/CSS/JS)
+
+Add a separate `web_token` (32 lowercase hex characters) to the private AP JSON.
+Generate a random token locally with `python3 -c 'import secrets; print(secrets.token_hex(16))'`.
+Do not reuse the WPA2 password. Without web_token the HTTP server is disabled.
+The token is embedded in the private ELF just like Wi-Fi credentials; never
+upload the private build or config. CI fixtures use public dummy values only.
+
+Connect the phone to the configured AP, remain connected even if Android says
+there is no Internet, then open http://192.168.4.1/ and enter the token.
+The HTML/CSS/JS are embedded in firmware using include_str!; JS executes only
+in the browser, with no external assets, CDN, or cloud requests.
+
+GET /, /style.css, /app.js are public within the AP; GET /api/status and
+POST /api/expression/{neutral,happy,angry,sad,sleepy} require the token in
+X-Stackchan-Token. No request body; no CORS; strict Host and Origin checks;
+bounded HTTP headers and five-second total request deadline. Only one
+connection is processed at a time. No control API in STA mode.
+HTTP is not TLS; WPA2 protects the radio link, but do not use this prototype
+on a shared/untrusted AP. Token remains in browser memory, not localStorage.
+No credential changes, persistence, reboot, motor or audio API.
+Accepted requests and successfully transferred LCD frames are distinct.
+A successful transfer is not proof of visual appearance. Verify real screen,
+client connectivity, RAM, and sustained drawing before claiming completion.

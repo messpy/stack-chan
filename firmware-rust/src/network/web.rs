@@ -1,0 +1,116 @@
+//! Bounded, allocation-free HTTP request policy for the local AP UI.
+use crate::face::Emotion;
+
+pub const MAX_REQUEST: usize = 1536;
+pub const HOST: &str = "192.168.4.1";
+pub const ORIGIN: &str = "http://192.168.4.1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route { Index, Css, Js, Status, Expression(Emotion) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
+
+pub fn emotion_name(e: Emotion) -> &'static str {
+    match e {
+        Emotion::Neutral => "neutral", Emotion::Happy => "happy",
+        Emotion::Angry => "angry", Emotion::Sad => "sad",
+        Emotion::Sleepy => "sleepy", Emotion::Doubtful => "doubtful",
+        Emotion::Cold => "cold", Emotion::Hot => "hot",
+    }
+}
+
+pub fn expression(name: &str) -> Option<Emotion> {
+    // Only expressions with an actual distinct eyelid implementation.
+    match name {
+        "neutral" => Some(Emotion::Neutral), "happy" => Some(Emotion::Happy),
+        "angry" => Some(Emotion::Angry), "sad" => Some(Emotion::Sad),
+        "sleepy" => Some(Emotion::Sleepy), _ => None,
+    }
+}
+
+fn token_matches(expected: &str, received: &str) -> bool {
+    if expected.len() != 32 || received.len() != 32 { return false; }
+    let mut different = 0u8;
+    for (a,b) in expected.bytes().zip(received.bytes()) { different |= a ^ b; }
+    different == 0
+}
+
+pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
+    if request.len() > MAX_REQUEST { return Err(Reject::TooLarge); }
+    let text = core::str::from_utf8(request).map_err(|_| Reject::BadRequest)?;
+    let (head, body) = text.split_once("\r\n\r\n").ok_or(Reject::BadRequest)?;
+    if !body.is_empty() { return Err(Reject::BadRequest); }
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().ok_or(Reject::BadRequest)?.split(' ');
+    let method = first.next().ok_or(Reject::BadRequest)?;
+    let path = first.next().ok_or(Reject::BadRequest)?;
+    if first.next() != Some("HTTP/1.1") || first.next().is_some() {
+        return Err(Reject::BadRequest);
+    }
+    let mut host = None;
+    let mut origin = None;
+    let mut auth = None;
+    let mut length = false;
+    for line in lines {
+        let (name, value) = line.split_once(':').ok_or(Reject::BadRequest)?;
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || value.bytes().any(|b| b < 32 && b != 9 || b == 127) {
+            return Err(Reject::BadRequest);
+        }
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("host") {
+            if host.replace(value).is_some() { return Err(Reject::BadRequest); }
+        } else if name.eq_ignore_ascii_case("origin") {
+            if origin.replace(value).is_some() { return Err(Reject::BadRequest); }
+        } else if name.eq_ignore_ascii_case("x-stackchan-token") {
+            if auth.replace(value).is_some() { return Err(Reject::BadRequest); }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if length || value != "0" { return Err(Reject::BadRequest); }
+            length = true;
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(Reject::BadRequest);
+        } else if name.eq_ignore_ascii_case("sec-fetch-site") && value == "cross-site" {
+            return Err(Reject::Forbidden);
+        }
+    }
+    if !matches!(host, Some(HOST | "192.168.4.1:80")) ||
+       origin.is_some_and(|o| o != ORIGIN) { return Err(Reject::Forbidden); }
+
+    let selected = match (method,path) {
+        ("GET","/") => Route::Index,
+        ("GET","/style.css") => Route::Css,
+        ("GET","/app.js") => Route::Js,
+        ("GET","/api/status") => Route::Status,
+        ("POST",p) if p.starts_with("/api/expression/") =>
+            Route::Expression(expression(&p[16..]).ok_or(Reject::NotFound)?),
+        _ => return Err(Reject::NotFound),
+    };
+    if matches!(selected,Route::Status | Route::Expression(_)) &&
+       !auth.is_some_and(|v| token_matches(token,v)) { return Err(Reject::Unauthorized); }
+    Ok(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const KEY: &str = "0123456789abcdef0123456789abcdef";
+    #[test] fn public_assets() {
+        assert_eq!(route(b"GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Ok(Route::Index));
+    }
+    #[test] fn authenticated_expression() {
+        assert_eq!(route(b"POST /api/expression/happy HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 0\r\n\r\n",KEY),Ok(Route::Expression(Emotion::Happy)));
+        assert_eq!(route(b"GET /api/status HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"GET /api/status HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdee\r\n\r\n",KEY),Err(Reject::Unauthorized));
+    }
+    #[test] fn rejects_rebinding_and_csrf() {
+        assert_eq!(route(b"GET / HTTP/1.1\r\nHost: evil.test\r\n\r\n",KEY),Err(Reject::Forbidden));
+        assert_eq!(route(b"POST /api/expression/happy HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://evil.test\r\n\r\n",KEY),Err(Reject::Forbidden));
+    }
+    #[test] fn rejects_malformed_or_unimplemented() {
+        assert_eq!(route(b"GET / HTTP/1.1\r\nHost: 192.168.4.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::BadRequest));
+        assert_eq!(route(b"GET / HTTP/1.1\r\nHost: 192.168.4.1\r\nTransfer-Encoding: chunked\r\n\r\n",KEY),Err(Reject::BadRequest));
+        assert_eq!(route(b"POST /api/expression/hot HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::NotFound));
+        assert_eq!(route(&[0;MAX_REQUEST+1],KEY),Err(Reject::TooLarge));
+    }
+}

@@ -1,4 +1,4 @@
-//! Local-only WPA2 access point, one client; no Internet sharing or setup API.
+//! Local-only WPA2 access point, one client; no Internet sharing; authenticated local web UI.
 use embassy_executor::Spawner;
 use embassy_net::{Config, Ipv4Cidr, StackResources, StaticConfigV4};
 use embassy_time::{Duration,Timer};
@@ -22,6 +22,7 @@ pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:
     let (stack,task)=embassy_net::new(iface,net,RESOURCES.init(StackResources::new()),seed);
     spawner.spawn(runner(task).unwrap());
     spawner.spawn(dhcp::dhcp_server(stack).unwrap());
+    if !config::WEB_TOKEN.is_empty() { spawner.spawn(super::web::serve(stack).unwrap()); }
     let _controller=controller;
     let mut was_up=false;
     loop {

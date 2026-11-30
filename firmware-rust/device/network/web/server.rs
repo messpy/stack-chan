@@ -1,0 +1,91 @@
+use core::fmt::Write as _;
+use embassy_net::{Stack, tcp::TcpSocket};
+use embassy_time::{Duration, Timer, with_timeout};
+use embedded_io_async::Write as _;
+use log::info;
+use stackchan_super_core::network::web::{self, Route, Reject, MAX_REQUEST};
+use crate::super_face;
+use super::super::config;
+
+const INDEX: &str = include_str!("assets/index.html");
+const CSS: &str = include_str!("assets/style.css");
+const JS: &str = include_str!("assets/app.js");
+
+async fn reply(socket: &mut TcpSocket<'_>, status: &str, mime: &str, body: &str) {
+    let mut head = heapless::String::<512>::new();
+    if write!(head, "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",status,mime,body.len()).is_err() { return; }
+    if socket.write_all(head.as_bytes()).await.is_ok() {
+        let _ = socket.write_all(body.as_bytes()).await;
+        let _ = socket.flush().await;
+    }
+}
+
+async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
+    let json = "application/json";
+    match web::route(request,config::WEB_TOKEN) {
+        Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
+        Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
+        Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::Status) => {
+            let (requested,applied)=super_face::expression_status();
+            let mut body=heapless::String::<256>::new();
+            let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false}}",web::emotion_name(requested),applied);
+            reply(socket,"200 OK",json,&body).await;
+        }
+        Ok(Route::Expression(e)) => {
+            super_face::request_expression(e);
+            reply(socket,"202 Accepted",json,"{\"accepted\":true}").await;
+        }
+        Err(e) => {
+            let (status,body)=match e {
+                Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),
+                Reject::Forbidden=>("403 Forbidden","{\"error\":\"forbidden\"}"),
+                Reject::NotFound=>("404 Not Found","{\"error\":\"not found\"}"),
+                Reject::TooLarge=>("431 Request Header Fields Too Large","{\"error\":\"too large\"}"),
+                Reject::BadRequest=>("400 Bad Request","{\"error\":\"bad request\"}"),
+            };
+            reply(socket,status,json,body).await;
+        }
+    }
+}
+
+async fn read_and_handle(socket:&mut TcpSocket<'_>, request:&mut [u8;MAX_REQUEST]) {
+    let mut used=0;
+    loop {
+        if used==request.len() {
+            reply(socket,"431 Request Header Fields Too Large","application/json","{}").await;
+            return;
+        }
+        match socket.read(&mut request[used..]).await {
+            Ok(n) if n>0 => used+=n,
+            _ => return,
+        }
+        if request[..used].windows(4).any(|b|b==b"\r\n\r\n") {
+            handle(socket,&request[..used]).await;
+            return;
+        }
+    }
+}
+
+#[embassy_executor::task]
+pub async fn serve(stack:Stack<'static>) {
+    if config::WEB_TOKEN.len()!=32 {
+        info!("[web] state=disabled reason=no_token");
+        return;
+    }
+    let mut rx=[0u8;1024];
+    let mut tx=[0u8;1024];
+    let mut request=[0u8;MAX_REQUEST];
+    info!("[web] state=listening port=80 mode=ap");
+    loop {
+        let mut socket=TcpSocket::new(stack,&mut rx,&mut tx);
+        socket.set_timeout(Some(Duration::from_secs(5)));
+        if socket.accept(80).await.is_ok() {
+            let _=with_timeout(Duration::from_secs(5),read_and_handle(&mut socket,&mut request)).await;
+            socket.close();
+            let _=with_timeout(Duration::from_millis(200),socket.flush()).await;
+        }
+        Timer::after(Duration::from_millis(100)).await;
+    }
+}

@@ -12,5 +12,13 @@ class ConfigTests(unittest.TestCase):
                 parse(dict(mode="ap",ssid=ssid,password=password))
     def test_source_escape(self):
         self.assertEqual(rust_string('a"\\'),'"\\u{61}\\u{22}\\u{5c}"')
+    def test_web_token(self):
+        base = dict(mode="ap",ssid="StackWiFi",password="12345678")
+        self.assertEqual(parse(dict(base,web_token="a"*32))[0],"ap")
+        for token in ("bad", "A"*32, 12):
+            with self.assertRaises(ValueError):
+                parse(dict(base,web_token=token))
+        with self.assertRaises(ValueError):
+            parse(dict(base,mode="station",web_token="a"*32))
 if __name__=="__main__":
     unittest.main()

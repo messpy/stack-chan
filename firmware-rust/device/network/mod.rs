@@ -1,8 +1,9 @@
-//! Independent Wi-Fi task. No cloud, HTTP control API or persistent writes.
+//! Independent Wi-Fi task. No cloud or persistent writes; authenticated HTTP only in AP mode.
 mod config;
 mod dhcp;
 mod station;
 mod access_point;
+mod web;
 use embassy_executor::Spawner;
 use embassy_net::{Runner, StackResources};
 use esp_hal::{peripherals::WIFI, rng::Rng};
