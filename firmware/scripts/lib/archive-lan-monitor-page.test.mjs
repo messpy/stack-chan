@@ -3,7 +3,7 @@ const page=fs.readFileSync(new URL('../../host/app/archive-web-page.js',import.m
 const script=page.slice(page.indexOf('let cameraRunning='),page.indexOf('async function changeVolume('));
 function fixture(){
  const elements=new Map(),calls=[],timers=new Map(),contexts=[],listeners=new Map();let serial=0,deferStart;
- const el=id=>{if(!elements.has(id))elements.set(id,{value:id==='monitorColor'?'#ff0000':'こんにちは',checked:id==='liveCamera',disabled:false,textContent:'',hidden:true,removeAttribute(key){delete this[key]}});return elements.get(id)};
+ const el=id=>{if(!elements.has(id))elements.set(id,{value:id==='monitorColor'?'#ff0000':'こんにちは',checked:id==='liveCamera',disabled:false,textContent:'',style:{},hidden:true,removeAttribute(key){delete this[key]}});return elements.get(id)};
  class Context{currentTime=0;destination={};closed=false;constructor(){contexts.push(this)}async resume(){calls.push({resume:true})}async close(){this.closed=true}createBuffer(channels,frames){return{getChannelData:()=>new Float32Array(frames)}}createBufferSource(){return{connect(){},disconnect(){},start(){},stop(){}}}}
  let fetcher=async(url,options)=>{calls.push({url,options});return{ok:true,blob:async()=>({}),arrayBuffer:async()=>new Int16Array([1000,-1000]).buffer}};
  const context=vm.createContext({el,document:{hidden:false,addEventListener:(name,fn)=>listeners.set("document:"+name,fn)},window:{AudioContext:Context,addEventListener:(name,fn)=>listeners.set(name,fn)},URL:{createObjectURL:()=>`blob:${serial++}`,revokeObjectURL(){}},AbortController,DataView,Set,encodeURIComponent,console,setTimeout:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),setInterval:(fn,ms)=>(timers.set(++serial,{fn,ms}),serial),clearTimeout:id=>timers.delete(id),clearInterval:id=>timers.delete(id),rpc:async(op,args)=>{calls.push({op,args});if(op==='/monitor/start'){if(deferStart)await deferStart;return{id:'test-session'}}return{}},fetch:(url,options)=>fetcher(url,options)});
@@ -59,6 +59,24 @@ test('focus loss and hidden page stop the held direction; keyboard hold also sto
 
 test('stale camera frames stop held motion even if the command link still works',async()=>{
  const f=fixture();await f.el('liveStart').onclick();await f.el('pose-right').onpointerdown(pointer());await flush();
- vm.runInContext('cameraLastFrameAt=Date.now()-5000',f.context);const pulse=[...f.timers.values()].find(t=>t.ms===250).fn;await pulse();await flush();
+ const pulse=[...f.timers.values()].find(t=>t.ms===250).fn;
+ const held=f.calls.find(c=>c.args?.action==='pose_hold'&&c.args.arguments.held);
+ assert.equal(held.args.arguments.direction,'left');
+ vm.runInContext('cameraLastFrameAt=Date.now()-3500',f.context);await pulse();await flush();
+ assert.equal(f.calls.filter(c=>c.args?.action==='pose_hold').at(-1).args.arguments.held,true);
+ vm.runInContext('cameraLastFrameAt=Date.now()-6500',f.context);await pulse();await flush();
+ assert.ok(f.calls.some(c=>c.op==='/monitor/camera-error'&&c.args.code==='stale'));
  assert.equal(f.calls.filter(c=>c.args?.action==='pose_hold').at(-1).args.arguments.held,false);assert.match(f.el('headState').textContent,/映像/);await f.el('monitorEnd').onclick();
+});
+
+test('head indicator maps left and vertical limits and clears on end',async()=>{
+ const f=fixture();
+ vm.runInContext("paintHeadPosition({position:{horizontal:1,vertical:10,leftLimit:true,downLimit:true,source:'target'}})",f.context);
+ assert.equal(f.el('headPositionDot').style.left,'0%');
+ assert.equal(f.el('headPositionDot').style.top,'100%');
+ assert.equal(f.el('headHorizontal').textContent,'左右 1 / 10（左端）');
+ assert.equal(f.el('headVertical').textContent,'上下 10 / 10（下端）');
+ assert.equal(f.el('headPositionSource').textContent,'目標位置');
+ await f.el('monitorEnd').onclick();
+ assert.equal(f.el('headPositionDot').hidden,true);
 });

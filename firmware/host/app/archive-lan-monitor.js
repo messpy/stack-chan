@@ -38,8 +38,8 @@ export function createLANMonitor(deps) {
       const s={id:token(),seen:now(),startedAt:now(),cameraFrames:0,audio:false,audioRequested:false,chunks:[],bytes:0,input:null,pending:null,camera:null,stopping:false,error:''}
       session=s
       s.head=createHeadJog(robot,{now,repeat,cancel,log:deps.log})
-      if(deps.readHeadRotation) Promise.resolve().then(()=>deps.readHeadRotation()).then(value=>s.head.seed(value)).catch(()=>s.head.fail('首の位置を取得できませんでした。動作確認を開始し直してください'))
-      else s.head.seed(robot.pose.body.rotation)
+      if(deps.readHeadRotation) Promise.resolve().then(()=>deps.readHeadRotation()).then(value=>s.head.seed(value,'measured')).catch(()=>s.head.fail('首の位置を取得できませんでした。動作確認を開始し直してください'))
+      else s.head.seed(robot.pose.body.rotation,'target')
       diagnostic('[monitor] session=started\n')
       s.timer=repeat(()=>{if(now()-s.seen>12000)stop(s.id,'lease-timeout').catch(()=>{});},1000)
       return {id:s.id,sampleRate:16000,channels:1,audio:false}
@@ -90,7 +90,7 @@ export function createLANMonitor(deps) {
   }
   function cameraClientFailure(id,code,httpStatus) {
     const s=requireSession(id)
-    if(!['timeout','network','read','http'].includes(code))throw new Error('Invalid camera diagnostic')
+    if(!['timeout','network','read','http','stale'].includes(code))throw new Error('Invalid camera diagnostic')
     const status=Number.isInteger(httpStatus)&&httpStatus>=400&&httpStatus<=599?httpStatus:0
     diagnostic('[monitor] camera-client result=failed code='+code+(status?' httpStatus='+status:'')+'\n')
     return {logged:true}
