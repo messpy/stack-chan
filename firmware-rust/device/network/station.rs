@@ -1,0 +1,68 @@
+//! Router connection (STA) with DHCP and delayed reconnection.
+use embassy_executor::Spawner;
+use embassy_net::{Config, Stack, StackResources};
+use embassy_time::{Duration, Instant, Timer};
+use esp_radio::wifi::{self, Interface, WifiController, sta::StationConfig};
+use log::{info,warn};
+use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
+use super::{config, RESOURCES, runner};
+
+#[embassy_executor::task]
+async fn link(mut controller: WifiController<'static>) {
+    loop {
+        info!("[wifi] mode=sta state=associating");
+        match controller.connect_async().await {
+            Ok(_) => {
+                info!("[wifi] mode=sta state=associated");
+                let _ = controller.wait_for_disconnect_async().await;
+                warn!("[wifi] mode=sta state=disconnected");
+            }
+            Err(_) => warn!("[wifi] mode=sta state=retry reason=connect_failed"),
+        }
+        Timer::after(Duration::from_millis(RETRY_MS)).await;
+    }
+}
+
+async fn observe(stack: Stack<'static>) {
+    let mut previous = None;
+    let mut waiting_since = None;
+    let mut warned = false;
+    loop {
+        if stack.is_link_up() {
+            if let Some(v4) = stack.config_v4() {
+                let address = v4.address.address();
+                if previous != Some(address) {
+                    info!("[wifi] mode=sta state=connected ip={}",address);
+                }
+                previous = Some(address);
+                waiting_since = None;
+                warned = false;
+            } else {
+                previous = None;
+                let now = Instant::now().as_millis();
+                let since = *waiting_since.get_or_insert(now);
+                if !warned && now.saturating_sub(since) >= DHCP_NOTICE_MS {
+                    warn!("[wifi] mode=sta state=waiting_ip reason=dhcp_pending");
+                    warned = true;
+                }
+            }
+        } else {
+            if previous.take().is_some() { info!("[wifi] mode=sta state=offline"); }
+            waiting_since = None;
+            warned = false;
+        }
+        Timer::after(Duration::from_millis(500)).await;
+    }
+}
+
+pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, iface: Interface<'static>, seed:u64) {
+    let cfg = wifi::Config::Station(
+        StationConfig::default().with_ssid(config::SSID).with_password(config::PASSWORD.into())
+            .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
+    );
+    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return; }
+    let (stack, task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
+    spawner.spawn(runner(task).unwrap());
+    spawner.spawn(link(controller).unwrap());
+    observe(stack).await;
+}

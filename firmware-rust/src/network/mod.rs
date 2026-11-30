@@ -1,3 +1,5 @@
-//! Connectivity policy; Wi-Fi and transport drivers are not implemented here.
+//! Connectivity policy; Device-specific radio and transport drivers live in device/network/.
 pub mod offline;
 pub use offline::{Observation, OfflinePolicy};
+
+pub mod wifi;

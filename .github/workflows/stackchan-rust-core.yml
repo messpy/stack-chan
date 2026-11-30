@@ -34,4 +34,5 @@ jobs:
       - name: Validate device evidence helpers
         run: |
           bash -n firmware-rust/device/backup-cores3.sh
-          python3 -m unittest discover -s firmware-rust/device -p 'test_device_checks.py'
+          bash -n firmware-rust/device/build-cores3.sh
+          python3 -m unittest discover -s firmware-rust/device -p 'test_*.py'

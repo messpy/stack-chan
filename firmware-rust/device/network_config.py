@@ -1,0 +1,56 @@
+"""Produce private, compile-time Wi-Fi test config; never print credentials."""
+import json
+import os
+import stat
+from pathlib import Path
+
+def parse(data):
+    if not isinstance(data, dict) or set(data) != {"mode", "ssid", "password"}:
+        raise ValueError("expected mode, ssid, password")
+    mode, ssid, password = (data[k] for k in ("mode", "ssid", "password"))
+    if not all(isinstance(x, str) for x in (mode, ssid, password)):
+        raise ValueError("configuration fields must be strings")
+    if mode not in ("off", "station", "ap"):
+        raise ValueError("invalid Wi-Fi mode")
+    if mode == "off":
+        if ssid or password:
+            raise ValueError("off requires empty credentials")
+    elif not (1 <= len(ssid.encode("utf-8")) <= 32 and
+              not any(ord(c)<32 or 127<=ord(c)<=159 for c in ssid) and
+              8 <= len(password) <= 63 and all(32<=ord(c)<=126 for c in password)):
+        raise ValueError("invalid WPA2 credentials")
+    return mode, ssid, password
+
+def rust_string(value):
+    # Rust byte escapes must be ASCII, so encode each non-ASCII character as a
+    # Unicode scalar escape rather than inserting untrusted source code.
+    return '"' + ''.join("\\u{" + format(ord(c), "x") + "}" for c in value) + '"'
+
+def generate(path, source=None, fixture=None):
+    if source is not None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            raise ValueError("private Wi-Fi config not allowed in CI")
+        source = Path(source)
+        if not stat.S_ISREG(source.stat().st_mode) or source.stat().st_mode & 0o077:
+            raise ValueError("private Wi-Fi file must be regular and mode 0600 or stricter")
+        if source.stat().st_size > 4096:
+            raise ValueError("Wi-Fi config too large")
+        try:
+            data = json.loads(source.read_text())
+        except (UnicodeError, ValueError):
+            raise ValueError("invalid private Wi-Fi JSON") from None
+    elif fixture:
+        if fixture not in ("station", "ap"):
+            raise ValueError("invalid CI fixture")
+        data = {"mode":fixture, "ssid":"StackWiFi-CI-NOT-FOR-USE", "password":"test-only-not-secret"}
+    else:
+        data = {"mode":"off", "ssid":"", "password":""}
+    mode, ssid, password = parse(data)
+    variant={"off":"Off","station":"Station","ap":"AccessPoint"}[mode]
+    text = "use stackchan_super_core::network::wifi::Mode;\n"
+    text += f"pub const MODE: Mode = Mode::{variant};\n"
+    text += f"pub const SSID: &str = {rust_string(ssid)};\n"
+    text += f"pub const PASSWORD: &str = {rust_string(password)};\n"
+    Path(path).write_text(text)
+    Path(path).chmod(0o600)
+    return mode

@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn init_face_only() -> &'static mut DisplayTy {
+pub fn init_face_only() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -12,6 +12,7 @@ pub fn init_face_only() -> &'static mut DisplayTy {
     let aw = init_power(bus);
     info!("[startup] component=power state=done");
     // No servo power/probe, no speaker configuration, no Wi-Fi, no flash access.
-    init_display(peripherals.SPI2, peripherals.DMA_CH1, peripherals.GPIO36,
-        peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay)
+    let display = init_display(peripherals.SPI2, peripherals.DMA_CH1, peripherals.GPIO36,
+        peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay);
+    (display, peripherals.WIFI, Rng::new())
 }

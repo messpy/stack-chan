@@ -13,6 +13,10 @@ permissions:
   contents: read
 jobs:
   cross-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        wifi: [off, station, ap]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -27,16 +31,20 @@ jobs:
           echo "f31411c64dffff4da0f0e23c432b9a5fda48942ff8695b8b21009ceb7007bcc0  $RUNNER_TEMP/espup" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/espup"
           "$RUNNER_TEMP/espup" install --targets esp32s3 --toolchain-version 1.97.0.0 --export-file "$RUNNER_TEMP/export-esp.sh"
-      - name: Build offline CoreS3 prototype
+      - name: Build CoreS3 profile
         shell: bash
         run: |
           source "$RUNNER_TEMP/export-esp.sh"
-          bash firmware-rust/device/build-cores3.sh
+          if [ '${{ matrix.wifi }}' = off ]; then
+            bash firmware-rust/device/build-cores3.sh
+          else
+            bash firmware-rust/device/build-cores3.sh --wifi-fixture '${{ matrix.wifi }}'
+          fi
       - name: Preserve build evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: stackchan-rust-cores3-build-evidence
+          name: stackchan-rust-cores3-${{ matrix.wifi }}-build-evidence
           path: |
             firmware-rust/device/runs/*/build.log
             firmware-rust/device/runs/*/submodules.txt

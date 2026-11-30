@@ -102,3 +102,28 @@ inspection. This validator is not a substitute for the real-device test.
 CI uses the previously successful Xtensa 1.97.0.0 version and a scoped
 GitHub token for espup to avoid anonymous API rate limiting; registry
 dependencies still need a separately locked reproducible build.
+
+## Wi-Fi prototype: STA / StackWiFi AP
+
+Default build remains radio-disabled. Choose one profile at build time; this
+is not yet an on-device settings screen or runtime switch. On kmac only,
+create a private JSON file (chmod 600) outside the repository containing
+mode ("station" or "ap"), ssid and password (8–63 printable ASCII).
+SSID must be 1–32 UTF-8 bytes. For example the AP name may be StackWiFi.
+Do not put real credentials into GitHub, shell history, or chat.
+
+    bash firmware-rust/device/build-cores3.sh --wifi-config "$HOME/.config/stackchan/wifi.json"
+
+The local generated source, ELF and backups contain credentials; keep all
+private. CI uses public test-only dummy credentials, never real credentials.
+Do not flash CI fixture profiles. A production settings store and secure
+provisioning are still required.
+
+STA associates with a WPA2 router, uses DHCP, reports assigned IPv4 and
+retries after 3 seconds when the driver returns an error or disconnects.
+A pending DHCP lease is logged after 15 seconds (not a hard timeout).
+AP is WPA2, one client, local address 192.168.4.1, DHCP lease 192.168.4.2,
+no internet routing, wildcard DNS, HTTP API or credential persistence.
+AP mode is explicitly selected, not automatically opened on STA failure.
+The face task runs independently; memory and scheduling behavior with Wi-Fi
+are not yet proven on hardware. Both profiles require physical tests.

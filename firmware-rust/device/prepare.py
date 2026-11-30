@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 import sys
+from network_config import generate
 
 def replace_once(text, old, new):
     if text.count(old) != 1:
@@ -9,9 +10,12 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 def main():
-    if len(sys.argv) != 3:
-        raise ValueError("usage: prepare.py UPSTREAM CORE_ROOT")
-    upstream, root = map(lambda p: Path(p).resolve(), sys.argv[1:])
+    if len(sys.argv) not in (3,5):
+        raise ValueError("usage: prepare.py UPSTREAM CORE_ROOT [--wifi-config FILE | --wifi-fixture MODE]")
+    upstream, root = map(lambda p: Path(p).resolve(), sys.argv[1:3])
+    opt, value = sys.argv[3:] if len(sys.argv)==5 else (None,None)
+    if opt not in (None,"--wifi-config","--wifi-fixture"):
+        raise ValueError("unknown Wi-Fi option")
     board = upstream / "boards/m5stack"
     core = upstream / "super-core"
     if core.exists():
@@ -80,7 +84,9 @@ def main():
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::init_face_only;\n')
     shutil.copy2(root / "device/face_main.rs", main_rs)
     shutil.copy2(root / "device/face_render.rs", board / "src/super_face.rs")
-    print("[INFO] Overlay ready: native SimpleFace, LCD-only startup, no servo/audio/network/config tasks")
+    shutil.copytree(root / "device/network", board / "src/super_network")
+    mode = generate(board / "src/super_network/config.rs", source=value if opt=="--wifi-config" else None, fixture=value if opt=="--wifi-fixture" else None)
+    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; no servo/audio/persistent writes")
 
 if __name__ == "__main__":
     try:
