@@ -31,3 +31,7 @@ jobs:
           name: stackchan-rust-face-preview
           path: ${{ runner.temp }}/face-preview/*.pgm
           if-no-files-found: error
+      - name: Validate device evidence helpers
+        run: |
+          bash -n firmware-rust/device/backup-cores3.sh
+          python3 -m unittest discover -s firmware-rust/device -p 'test_device_checks.py'

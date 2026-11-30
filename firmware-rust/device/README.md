@@ -70,3 +70,35 @@ compare against the original face. Do not count build success as boot success.
 Before writing, obtain the existing partition table, full flash backup,
 USB identity, original build/rollback receipt and verify SHA256. Use a separate
 hardware-approved flashing workflow; this build intentionally does not write.
+
+## Read-only hardware preparation (kmac)
+
+Use esptool v5, an independently confirmed ESP32-S3 MAC, and the actual USB
+port. Close any serial monitor first. The following example requires the
+real MAC in place of EXPECTED_MAC; it is not a write command.
+
+    bash firmware-rust/device/backup-cores3.sh /dev/ttyACM0 EXPECTED_MAC
+
+Interactive approval is required because esptool resets the device into
+download mode. Reads flash twice, checks chip MAC and USB sysfs identity,
+full detected size, SHA256, and the existing partition table at 0x8000
+(the offset is also present in the current web flash manifest).
+Files are private under ~/Stackchan_Projects/rust-backups; do not upload
+them to GitHub or chat. The script leaves the device in download mode;
+use RST to return to the existing firmware. Failure means do not write.
+The script does not interpret all security flags, guarantee recovery,
+or establish Rust image partition compatibility. Review security.log
+locally and separately validate recovery before flash approval.
+
+For a later physical boot test, capture serial from reset for >= 90 s,
+then run:
+
+    python3 firmware-rust/device/check_boot.py SERIAL_LOG
+
+PASS requires ordered startup stages, no detected reset/fatal marker,
+and two progressing measured heartbeats. The screen still needs visual
+inspection. This validator is not a substitute for the real-device test.
+
+CI uses the previously successful Xtensa 1.97.0.0 version and a scoped
+GitHub token for espup to avoid anonymous API rate limiting; registry
+dependencies still need a separately locked reproducible build.
