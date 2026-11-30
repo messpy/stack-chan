@@ -1,0 +1,33 @@
+# Feature migration and physical acceptance
+Reference: stackchan-super at 31a067763e3d2f8d46826a85bd6ec97990a6dd7e.
+A trait, stub, simulation or successful build is not feature parity.
+No automatic flash or merge. Source implementation, CI and hardware acceptance are separate.
+
+| Family | Current Rust scope | Remaining |
+|---|---|---|
+| Boot, official face | native LCD, geometry, animation | physical comparison, frame timing and memory |
+| Touch | basic gestures | menu/drawer, full gesture parity |
+| Audio | PCM planner, test tone, volume | microphone, streaming DMA, codecs, lip sync, audible dropout |
+| Timer | countdown, short tone, AP controls | real expiry/stop, full UI |
+| Alarm/reminder/clock | time arithmetic | RTC/NTP, scheduler, persistence, sound/motion/UI |
+| Wi-Fi | STA/AP profiles, DHCP | runtime switch, scan, secure settings, NTP |
+| Web | authenticated AP expression/local controls | full settings, storage, session/transport review |
+| Servo | reference driver not activated | safe limits, idle/touch/alarm motion |
+| IR | validation and limiter | RMT TX/RX, learning, storage, multi-frame, measurements |
+| Camera/vision | image analysis | native sensor, capture, monitoring, vision API/UI |
+| STT/KoeAct/enrollment | interface, text commands | mic, local model, providers, enrollment |
+| TTS | interface | local speech assets, online backend, streaming |
+| AI | schedule, interface | Gemini, Ollama, realtime, direct chat, tools, history/settings |
+| Offline speech | text routing | ASR/TTS and fallback, command parity |
+| USB/BLE/peer/MCP | pending | transport, authorization, parity |
+| Storage/vault/SD | pending | partition design, persistence, secrets, migration |
+| UI/miniapps/mods | pending | menus, browser, image/face editor, LAN monitor, MOD strategy |
+| Power/lighting/memory | idle/admission | telemetry, power policy, sleep/wake, LEDs |
+| Release | build and read-only backup | partition fit, security, restore, hardware acceptance |
+
+Final test on kmac: identify USB and chip MAC; verify partition and flash
+security, double-read backup and SHA256; verify recovery and image fit.
+Use dedicated approved Rust flashing workflow, not old JS script.
+Capture serial boot and sustained logs; test each feature with real hardware,
+measure RAM and audio quality; retain production rollback. Never upload
+credentials/backups. This checklist is not certification.

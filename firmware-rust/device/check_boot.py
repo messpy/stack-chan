@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 STAGES = (
-    "component=boot state=begin profile=face-only",
+    "component=boot state=begin profile=local",
     "component=power state=done",
     "component=display state=done",
     "component=face-task state=spawned",

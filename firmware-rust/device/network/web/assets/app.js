@@ -1,9 +1,9 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let token="",busy=false,authenticated=false;
+let token="",busy=false,authenticated=false,speaker=false;
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;}
+function controls(){buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 async function request(path,method="GET"){
   const response=await fetch(path,{method,headers:{"X-Stackchan-Token":token},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(7000)});
   if(!response.ok)throw new Error("HTTP "+response.status);
@@ -11,6 +11,10 @@ async function request(path,method="GET"){
 }
 async function status(){
   const state=await request("/api/status");
+  speaker=state.speaker===true;
+  $("timerStatus").textContent=state.timer+" · 残り "+state.remaining_seconds+" 秒";
+  $("audioStatus").textContent=speaker?"音量 "+state.volume+" · "+state.sound:"スピーカー未検出";
+  $("touchStatus").textContent=state.touch?"タッチ検出済み":"タッチ未検出";
   $("requested").textContent=names[state.requested]||"不明";
   $("applied").textContent=names[state.applied]||"不明";
   $("status").textContent=state.requested===state.applied?"接続中 · 描画確認済み":"接続中 · 描画反映待ち";
@@ -33,4 +37,9 @@ buttons.forEach(button=>button.addEventListener("click",()=>run(async()=>{
   await new Promise(resolve=>setTimeout(resolve,350));
   await status();
 })));
+function localAction(path){run(async()=>{await request(path,"POST");await status();});}
+$("timerStart").addEventListener("click",()=>{const n=Number($("seconds").value);if(Number.isInteger(n)&&n>=10&&n<=7200)localAction("/api/timer/start/"+n);});
+$("timerStop").addEventListener("click",()=>localAction("/api/timer/stop"));
+$("volumeApply").addEventListener("click",()=>{const n=Number($("volume").value);if(Number.isInteger(n)&&n>=0&&n<=100)localAction("/api/volume/"+n);});
+$("soundTest").addEventListener("click",()=>localAction("/api/sound/test"));
 setInterval(()=>{if(authenticated&&!busy)run(status);},3000);

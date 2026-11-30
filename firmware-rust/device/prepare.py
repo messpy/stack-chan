@@ -85,8 +85,9 @@ def main():
     shutil.copy2(root / "device/face_main.rs", main_rs)
     shutil.copy2(root / "device/face_render.rs", board / "src/super_face.rs")
     shutil.copytree(root / "device/network", board / "src/super_network")
+    shutil.copytree(root / "device/runtime", board / "src/super_runtime")
     mode = generate(board / "src/super_network/config.rs", source=value if opt=="--wifi-config" else None, fixture=value if opt=="--wifi-fixture" else None)
-    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; no servo/audio/persistent writes")
+    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; local touch/tone/timer; no servo/persistent writes")
 
 if __name__ == "__main__":
     try:

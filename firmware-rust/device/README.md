@@ -152,3 +152,13 @@ No credential changes, persistence, reboot, motor or audio API.
 Accepted requests and successfully transferred LCD frames are distinct.
 A successful transfer is not proof of visual appearance. Verify real screen,
 client connectivity, RAM, and sustained drawing before claiming completion.
+
+## Local integration
+FT6336 touch, AW88298/I2S0 short PCM tones and monotonic countdown.
+Tap outside upper-right to cycle expression; hold upper-right for three
+seconds to start/stop a three-minute timer. AP UI supports 10–7200 seconds,
+stop, volume and test tone. Timer works without Wi-Fi. Alarm repeats every
+two seconds for up to 30 seconds; a submitted 60ms tone may finish after stop.
+Hardware unavailable returns explicit error for audio requests.
+No TTS, daily alarms, servo movement or persistent writes. Startup profile
+is local. Verify physical sound, touch, memory and simultaneous Wi-Fi/LCD.

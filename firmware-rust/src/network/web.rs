@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion) }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -84,9 +84,21 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/api/status") => Route::Status,
         ("POST",p) if p.starts_with("/api/expression/") =>
             Route::Expression(expression(&p[16..]).ok_or(Reject::NotFound)?),
+        ("POST","/api/timer/stop") => Route::StopTimer,
+        ("POST","/api/sound/test") => Route::TestSound,
+        ("POST",p) if p.starts_with("/api/timer/start/") => {
+            let value=p[17..].parse::<u32>().map_err(|_|Reject::BadRequest)?;
+            if !(10..=7200).contains(&value){return Err(Reject::BadRequest);}
+            Route::StartTimer(value)
+        }
+        ("POST",p) if p.starts_with("/api/volume/") => {
+            let value=p[12..].parse::<u8>().map_err(|_|Reject::BadRequest)?;
+            if value>100{return Err(Reject::BadRequest);}
+            Route::Volume(value)
+        }
         _ => return Err(Reject::NotFound),
     };
-    if matches!(selected,Route::Status | Route::Expression(_)) &&
+    if !matches!(selected,Route::Index | Route::Css | Route::Js) &&
        !auth.is_some_and(|v| token_matches(token,v)) { return Err(Reject::Unauthorized); }
     Ok(selected)
 }
@@ -95,6 +107,12 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
 mod tests {
     use super::*;
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+    #[test] fn local_controls() {
+        assert_eq!(route(b"POST /api/timer/start/180 HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::StartTimer(180)));
+        assert_eq!(route(b"POST /api/timer/stop HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"POST /api/volume/101 HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::BadRequest));
+        assert_eq!(route(b"POST /api/volume/30 HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::Volume(30)));
+    }
     #[test] fn public_assets() {
         assert_eq!(route(b"GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Ok(Route::Index));
     }

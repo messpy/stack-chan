@@ -4,7 +4,8 @@ use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write as _;
 use log::info;
 use stackchan_super_core::network::web::{self, Route, Reject, MAX_REQUEST};
-use crate::super_face;
+use crate::{super_face,super_runtime};
+use stackchan_super_core::Error;
 use super::super::config;
 
 const INDEX: &str = include_str!("assets/index.html");
@@ -20,6 +21,15 @@ async fn reply(socket: &mut TcpSocket<'_>, status: &str, mime: &str, body: &str)
     }
 }
 
+async fn action_result(socket:&mut TcpSocket<'_>, result:Result<(),Error>){
+    let (status,body)=match result {
+        Ok(())=>("202 Accepted","{\"accepted\":true}"),
+        Err(Error::Busy)=>("409 Conflict","{\"error\":\"busy\"}"),
+        Err(Error::Unsupported)=>("503 Service Unavailable","{\"error\":\"hardware unavailable\"}"),
+        Err(_)=>("400 Bad Request","{\"error\":\"invalid input\"}"),
+    };
+    reply(socket,status,"application/json",body).await;
+}
 async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
     let json = "application/json";
     match web::route(request,config::WEB_TOKEN) {
@@ -28,15 +38,20 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
         Ok(Route::Status) => {
             let (requested,applied)=super_face::expression_status();
-            let mut body=heapless::String::<256>::new();
+            let mut body=heapless::String::<512>::new();
+            let local=super_runtime::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
-            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false}}",web::emotion_name(requested),applied);
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\"}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound);
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
             super_face::request_expression(e);
             reply(socket,"202 Accepted",json,"{\"accepted\":true}").await;
         }
+        Ok(Route::StartTimer(seconds))=>action_result(socket,super_runtime::start_timer(seconds)).await,
+        Ok(Route::StopTimer)=>{super_runtime::stop_timer();action_result(socket,Ok(())).await;},
+        Ok(Route::Volume(v))=>action_result(socket,super_runtime::set_volume(v)).await,
+        Ok(Route::TestSound)=>action_result(socket,super_runtime::request_sound()).await,
         Err(e) => {
             let (status,body)=match e {
                 Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),
