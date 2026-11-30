@@ -7,7 +7,7 @@ No automatic flash or merge. Source implementation, CI and hardware acceptance a
 |---|---|---|
 | Boot, official face | native LCD, geometry, animation | physical comparison, frame timing and memory |
 | Touch | basic gestures | menu/drawer, full gesture parity |
-| Audio | PCM planner, test tone, volume | microphone, streaming DMA, codecs, lip sync, audible dropout |
+| Audio | PCM planner, test tone, volume, opt-in ES7210 capture/WAV | real mic/speaker, runtime switching, streaming DMA, codecs, lip sync, audible dropout |
 | Timer | countdown, short tone, AP controls | real expiry/stop, full UI |
 | Alarm/reminder/clock | time arithmetic | RTC/NTP, scheduler, persistence, sound/motion/UI |
 | Wi-Fi | STA/AP profiles, DHCP | runtime switch, scan, secure settings, NTP |

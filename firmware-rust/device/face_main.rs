@@ -21,7 +21,7 @@ static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 #[esp_hal::main]
 fn main() -> ! {
-    let (display, wifi, rng, touch, speaker, head, ir) = board::init_face_only();
+    let (display, wifi, rng, touch, speaker, head, ir, mic) = board::init_face_only();
     super_runtime::init(speaker.is_some(),touch.is_some());
     info!("[startup] component=display state=done");
     if let Some((parts,cpu,interrupt))=head {
@@ -40,6 +40,7 @@ fn main() -> ! {
         if let Some(touch)=touch {spawner.spawn(super_runtime::input(touch).unwrap());}
         if let Some(speaker)=speaker {spawner.spawn(super_runtime::audio(speaker).unwrap());}
         if let Some(ir)=ir {spawner.spawn(super_runtime::ir::run(ir,super_network::config::IR_TX_PIN).unwrap());}
+        if let Some(mic)=mic {spawner.spawn(super_runtime::mic::run(mic).unwrap());}
         spawner.spawn(super_network::run(spawner, wifi, rng).unwrap());
     })
 }

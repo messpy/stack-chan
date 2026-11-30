@@ -32,5 +32,11 @@ class ConfigTests(unittest.TestCase):
         for fields in (dict(ir_tx_pin=1,ir_rx_pin=1,ir_confirmed=True),dict(ir_tx_pin=1,ir_rx_pin=2),dict(ir_tx_pin=3,ir_rx_pin=2,ir_confirmed=True)):
             with self.assertRaises(ValueError):
                 parse(dict(base,**fields))
+    def test_mic_profile(self):
+        base=dict(mode="ap",ssid="StackWiFi",password="12345678",web_token="a"*32)
+        self.assertEqual(parse(dict(base,mic_enabled=True))[0],"ap")
+        for fields in (dict(web_token="",mic_enabled=True),dict(mic_enabled="true"),dict(mode="station",web_token="",mic_enabled=True)):
+            with self.assertRaises(ValueError):
+                parse(dict(base,**fields))
 if __name__=="__main__":
     unittest.main()

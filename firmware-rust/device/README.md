@@ -197,3 +197,19 @@ and duration validation. No persistent storage or multi-frame repeats.
 Authenticated AP learn/send/clear only. Limit 500 ms between sends,
 20 per 60 s. Verify actual RX/TX waveform and appliance response on
 hardware; driver success does not establish emitted light or response.
+
+## Microphone diagnostic profile
+CoreS3 ES7210 at I2C 0x40; register sequence adapted from MIT M5Unified
+fb20bf98cf73416bf15e004cd4b2237972900f7d (license included). I2S1 RX,
+16 kHz, stereo PCM16, BCLK34/WS33/MCLK0/DIN14. The existing speaker shares
+BCLK/WS, so private JSON mic_enabled=true requires authenticated AP
+and disables the speaker path/amp gate. No simultaneous independent
+masters. CI mic fixture is separate from servo/IR AP fixture.
+Record only by explicit authenticated request, 250ms/16000 PCM bytes,
+one volatile capture, left/right peak and authenticated 16044-byte WAV
+download, clear or replace. No cloud upload or persistent file write.
+DMA allocation checked; 1.5s watchdog latches timeout, without cancelling
+an in-flight DMA future. Late completion discarded. Driver errors
+retain buffer and RX owner until restart. No runtime recording/playback
+switch or STT yet; validate clock, sample rate, channel order, actual
+sound, memory/stack and privacy controls on physical hardware.

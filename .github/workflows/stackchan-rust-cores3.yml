@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        wifi: [off, station, ap]
+        wifi: [off, station, ap, mic]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

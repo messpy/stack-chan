@@ -21,6 +21,23 @@ async fn reply(socket: &mut TcpSocket<'_>, status: &str, mime: &str, body: &str)
     }
 }
 
+async fn wav(socket:&mut TcpSocket<'_>){
+    use stackchan_super_core::audio::capture::{PCM_BYTES,WAV_BYTES,wav_header};
+    let mut chunk=[0u8;512];
+    if super_runtime::mic::copy_chunk(0,&mut chunk).is_none(){
+        reply(socket,"409 Conflict","application/json","{\"error\":\"no capture\"}").await;return;
+    }
+    let mut head=heapless::String::<256>::new();
+    if write!(head,"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Disposition: attachment; filename=stackchan-mic.wav\r\n\r\n",WAV_BYTES).is_err(){return;}
+    if socket.write_all(head.as_bytes()).await.is_err()||socket.write_all(&wav_header()).await.is_err(){return;}
+    let mut offset=0;
+    while offset<PCM_BYTES{
+        let Some(n)=super_runtime::mic::copy_chunk(offset,&mut chunk) else{return;};
+        if n==0||socket.write_all(&chunk[..n]).await.is_err(){return;}
+        offset+=n;
+    }
+    let _=socket.flush().await;
+}
 async fn action_result(socket:&mut TcpSocket<'_>, result:Result<(),Error>){
     let (status,body)=match result {
         Ok(())=>("202 Accepted","{\"accepted\":true}"),
@@ -42,8 +59,9 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let local=super_runtime::status();
             let (head_state,head_direction)=super_runtime::head::status();
             let (ir_state,ir_count)=super_runtime::ir::status();
+            let (mic_state,mic_levels)=super_runtime::mic::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
-            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count);
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false,\"mic_state\":\"{:?}\",\"mic_left_peak\":{},\"mic_right_peak\":{}}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count,mic_state,mic_levels.left_peak,mic_levels.right_peak);
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
@@ -58,6 +76,9 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::IrLearn)=>action_result(socket,super_runtime::ir::learn()).await,
         Ok(Route::IrSend)=>action_result(socket,super_runtime::ir::send()).await,
         Ok(Route::IrClear)=>action_result(socket,super_runtime::ir::clear()).await,
+        Ok(Route::MicRecord)=>action_result(socket,super_runtime::mic::request()).await,
+        Ok(Route::MicClear)=>action_result(socket,super_runtime::mic::clear()).await,
+        Ok(Route::MicWav)=>wav(socket).await,
         Err(e) => {
             let (status,body)=match e {
                 Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),

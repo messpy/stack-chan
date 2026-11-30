@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 def parse(data):
-    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "web_token", "servo_enabled", "ir_tx_pin", "ir_rx_pin", "ir_confirmed"}:
+    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "web_token", "servo_enabled", "ir_tx_pin", "ir_rx_pin", "ir_confirmed", "mic_enabled"}:
         raise ValueError("expected mode, ssid, password")
     mode, ssid, password = (data[k] for k in ("mode", "ssid", "password"))
     if not all(isinstance(x, str) for x in (mode, ssid, password)):
@@ -29,6 +29,10 @@ def parse(data):
         raise ValueError("invalid IR pin fields")
     if (tx,rx,confirmed)!=(0,0,False) and not (confirmed and (tx,rx) in ((1,2),(2,1))):
         raise ValueError("IR requires confirmed distinct GPIO1/2")
+    if type(data.get("mic_enabled",False)) is not bool:
+        raise ValueError("mic_enabled must be boolean")
+    if data.get("mic_enabled",False) and (mode!="ap" or not token):
+        raise ValueError("microphone test requires authenticated AP mode")
     return mode, ssid, password
 
 def rust_string(value):
@@ -50,15 +54,17 @@ def generate(path, source=None, fixture=None):
         except (UnicodeError, ValueError):
             raise ValueError("invalid private Wi-Fi JSON") from None
     elif fixture:
-        if fixture not in ("station", "ap"):
+        if fixture not in ("station", "ap", "mic"):
             raise ValueError("invalid CI fixture")
-        data = {"mode":fixture, "ssid":"StackWiFi-CI-NOT-FOR-USE", "password":"test-only-not-secret"}
+        data = {"mode":"ap" if fixture=="mic" else fixture, "ssid":"StackWiFi-CI-NOT-FOR-USE", "password":"test-only-not-secret"}
     else:
         data = {"mode":"off", "ssid":"", "password":""}
     if fixture == "ap":
         data["web_token"] = "0123456789abcdef0123456789abcdef"
         data["servo_enabled"] = True
         data.update(ir_tx_pin=1,ir_rx_pin=2,ir_confirmed=True)
+    if fixture=="mic":
+        data.update(web_token="0123456789abcdef0123456789abcdef",mic_enabled=True)
     mode, ssid, password = parse(data)
     variant={"off":"Off","station":"Station","ap":"AccessPoint"}[mode]
     text = "use stackchan_super_core::network::wifi::Mode;\n"
@@ -68,6 +74,7 @@ def generate(path, source=None, fixture=None):
     text += f"pub const WEB_TOKEN: &str = {rust_string(data.get('web_token', ''))};\n"
     text += "pub const SERVO_ENABLED: bool = " + str(data.get("servo_enabled", False)).lower() + ";\n"
     text += f"pub const IR_TX_PIN: u8 = {data.get('ir_tx_pin',0)};\n"
+    text += "pub const MIC_ENABLED: bool = " + str(data.get("mic_enabled",False)).lower() + ";\n"
     Path(path).write_text(text)
     Path(path).chmod(0o600)
     return mode

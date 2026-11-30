@@ -18,7 +18,7 @@ if [ "$#" -ne 0 ]; then
     [ "$#" -eq 2 ] || fatal "usage: build-cores3.sh [--wifi-config FILE | --wifi-fixture MODE]"
     case "$1" in
         --wifi-config) [ "${GITHUB_ACTIONS:-}" != true ] || fatal "private configuration forbidden in CI";;
-        --wifi-fixture) [[ "$2" == station || "$2" == ap ]] || fatal "invalid fixture";;
+        --wifi-fixture) [[ "$2" == station || "$2" == ap || "$2" == mic ]] || fatal "invalid fixture";;
         *) fatal "unknown option";;
     esac
 fi

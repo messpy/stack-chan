@@ -3,6 +3,7 @@ mod sound;
 mod touch;
 pub mod head;
 pub mod ir;
+pub mod mic;
 pub use sound::audio;
 pub use touch::input;
 use core::cell::RefCell;
@@ -42,6 +43,7 @@ pub async fn clock(){
             if s.timer.tick(now())&&s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Alarm);s.sound=SoundState::Queued;}
             s.timer.phase()});
         if phase!=previous{log::info!("[timer] state={:?}",phase);previous=phase;}
+        mic::watchdog();
         Timer::after(Duration::from_millis(50)).await;
     }
 }

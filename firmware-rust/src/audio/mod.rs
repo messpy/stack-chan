@@ -3,3 +3,5 @@ pub mod buffer;
 pub use buffer::{Plan, PlaybackBuffer, Segment};
 
 pub mod tone;
+
+pub mod capture;

@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -89,6 +89,9 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("POST","/api/ir/learn") => Route::IrLearn,
         ("POST","/api/ir/send") => Route::IrSend,
         ("POST","/api/ir/clear") => Route::IrClear,
+        ("POST","/api/mic/record") => Route::MicRecord,
+        ("POST","/api/mic/clear") => Route::MicClear,
+        ("GET","/api/mic/wav") => Route::MicWav,
         ("POST",p) if p.starts_with("/api/head/") => Route::Head(motion::direction(&p[10..]).ok_or(Reject::NotFound)?),
         ("POST",p) if p.starts_with("/api/timer/start/") => {
             let value=p[17..].parse::<u32>().map_err(|_|Reject::BadRequest)?;
@@ -111,6 +114,11 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
 mod tests {
     use super::*;
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+    #[test] fn mic_auth(){
+        assert_eq!(route(b"POST /api/mic/record HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"GET /api/mic/wav HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"GET /api/mic/wav HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::MicWav));
+    }
     #[test] fn ir_auth(){
         assert_eq!(route(b"POST /api/ir/send HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
         assert_eq!(route(b"POST /api/ir/learn HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::IrLearn));
