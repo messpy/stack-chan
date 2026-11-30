@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - stackchan-super
+      - integration/pr117-pr120-super-20261117
       - feat/offline-device-apps-20261116
       - fix/health-debug-log-20261107
       - fix/issue40-memory-recovery-20261107
