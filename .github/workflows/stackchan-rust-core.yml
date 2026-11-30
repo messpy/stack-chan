@@ -23,3 +23,11 @@ jobs:
         run: cargo +1.85.0 test --manifest-path firmware-rust/Cargo.toml
       - name: Check release library
         run: cargo +1.85.0 check --manifest-path firmware-rust/Cargo.toml --release
+      - name: Generate native face previews
+        run: cargo +1.85.0 run --manifest-path firmware-rust/Cargo.toml --example face_preview -- "$RUNNER_TEMP/face-preview"
+      - name: Preserve preview images
+        uses: actions/upload-artifact@v4
+        with:
+          name: stackchan-rust-face-preview
+          path: ${{ runner.temp }}/face-preview/*.pgm
+          if-no-files-found: error

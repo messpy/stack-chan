@@ -48,3 +48,25 @@ first-frame marker, physical screen orientation/appearance, animation,
 pixel-identical proof: Piu anti-aliasing, normal-distributed gaze and exact
 animation quantization are not reproduced. No official visual parity or
 hardware boot success is claimed until measured.
+
+## PC preview and first-boot measurements
+
+From the repository root (stable Rust 1.85 or later):
+
+    cargo +stable run --manifest-path firmware-rust/Cargo.toml --example face_preview -- /tmp/stackchan-face-preview
+
+The generated PGM images use the same RGB565 band renderer as the device.
+They are useful for learning and checking shape geometry but do not verify
+the LCD hardware or pixel-perfect parity with Piu.
+
+The startup marker now measures elapsed time through the actual successful
+display transfer, relative to render-task start, not power-on. Every 30 seconds
+the firmware reports updated frames, window duration, average and maximum draw
+time in milliseconds. Unchanged poses are skipped: updated frames / window time
+is the update rate, not panel refresh rate. No RAM or PSRAM usage is inferred.
+For the first real-device test collect serial logs, photograph the display, and
+compare against the original face. Do not count build success as boot success.
+
+Before writing, obtain the existing partition table, full flash backup,
+USB identity, original build/rollback receipt and verify SHA256. Use a separate
+hardware-approved flashing workflow; this build intentionally does not write.
