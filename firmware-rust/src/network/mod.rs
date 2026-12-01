@@ -7,3 +7,5 @@ pub mod wifi;
 pub mod web;
 
 pub mod profiles;
+
+pub mod manager;
