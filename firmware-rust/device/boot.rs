@@ -8,8 +8,10 @@ static HEAD_EXECUTOR:StaticCell<esp_rtos::embassy::Executor>=StaticCell::new();
 static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 pub fn start() -> ! {
-    let (display, wifi, rng, touch, speaker, head, ir, mic) = board::initialize();
+    let (display, wifi, rng, touch, speaker, head, ir, mic, flash) = board::initialize();
+    let settings = crate::storage::restore(flash);
     runtime::init(speaker.is_some(),touch.is_some());
+    let _ = runtime::set_volume(settings.volume);
     info!("[startup] component=display state=done");
     if let Some((parts,cpu,interrupt))=head {
         let stack=HEAD_STACK.init(esp_hal::system::Stack::new());
