@@ -203,3 +203,5 @@ mod flash_tests {
 
 pub mod sd_bus;
 pub mod sdcard;
+
+pub mod multi;
