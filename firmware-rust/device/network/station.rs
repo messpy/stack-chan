@@ -7,8 +7,7 @@ use log::{info,warn};
 use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
 use super::{config, RESOURCES, runner};
 
-#[embassy_executor::task]
-async fn link(mut controller: WifiController<'static>) {
+async fn link(controller: &mut WifiController<'static>) {
     loop {
         info!("[wifi] mode=sta state=associating");
         match controller.connect_async().await {
@@ -63,6 +62,6 @@ pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, ifac
     if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return; }
     let (stack, task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
     spawner.spawn(runner(task).unwrap());
-    spawner.spawn(link(controller).unwrap());
-    observe(stack).await;
+    // Keep controller ownership in this task instead of transferring it to a detached task.
+    embassy_futures::join::join(link(&mut controller), observe(stack)).await;
 }
