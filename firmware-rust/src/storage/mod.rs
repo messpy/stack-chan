@@ -126,3 +126,77 @@ mod tests {
         let mut s=settings();s.wifi.ssid_len=33;assert!(s.encode().is_err());
     }
 }
+
+// A dedicated partition must be verified against the actual device layout
+// before constructing this adapter. No default physical address is assumed.
+pub trait FlashIo {
+    fn capacity(&self) -> u32;
+    fn erase_size(&self) -> u32;
+    fn write_size(&self) -> u32;
+    fn read(&mut self, offset:u32, out:&mut [u8]) -> Result<(),StorageError>;
+    fn erase(&mut self, from:u32, to:u32) -> Result<(),StorageError>;
+    fn program(&mut self, offset:u32, data:&[u8]) -> Result<(),StorageError>;
+}
+pub struct FlashSlots<F> { flash:F, base:u32, sector:u32 }
+impl<F:FlashIo> FlashSlots<F> {
+    pub fn new(flash:F, base:u32, partition_len:u32) -> Result<Self,StorageError> {
+        let sector=flash.erase_size();
+        let write=flash.write_size();
+        if sector < RECORD_LEN as u32 || write==0 || sector%write!=0
+            || RECORD_LEN as u32%write!=0 || base%sector!=0
+            || sector.checked_mul(2).ok_or(StorageError::Invalid)? > partition_len
+            || base.checked_add(partition_len).ok_or(StorageError::Invalid)? > flash.capacity() {
+            return Err(StorageError::Invalid);
+        }
+        Ok(Self{flash,base,sector})
+    }
+    fn offset(&self,slot:usize)->Result<u32,StorageError>{
+        if slot>1{return Err(StorageError::Invalid);}
+        Ok(self.base+self.sector*slot as u32)
+    }
+}
+impl<F:FlashIo> SettingsSlots for FlashSlots<F> {
+    fn read(&mut self,slot:usize)->Result<[u8;RECORD_LEN],StorageError>{
+        let offset=self.offset(slot)?;
+        let mut b=[0;RECORD_LEN];
+        self.flash.read(offset,&mut b)?;
+        Ok(b)
+    }
+    fn write(&mut self,slot:usize,record:&[u8;RECORD_LEN])->Result<(),StorageError>{
+        let offset=self.offset(slot)?;
+        self.flash.erase(offset,offset+self.sector)?;
+        self.flash.program(offset,record)
+    }
+}
+#[cfg(test)]
+mod flash_tests {
+    use super::*;
+    struct Fake([u8;512]);
+    impl FlashIo for Fake {
+        fn capacity(&self)->u32{512}
+        fn erase_size(&self)->u32{256}
+        fn write_size(&self)->u32{4}
+        fn read(&mut self,o:u32,b:&mut[u8])->Result<(),StorageError>{
+            b.copy_from_slice(&self.0[o as usize..o as usize+b.len()]);Ok(())
+        }
+        fn erase(&mut self,a:u32,b:u32)->Result<(),StorageError>{
+            self.0[a as usize..b as usize].fill(255);Ok(())
+        }
+        fn program(&mut self,o:u32,b:&[u8])->Result<(),StorageError>{
+            for (dst,src) in self.0[o as usize..o as usize+b.len()].iter_mut().zip(b){
+                if *dst & *src != *src{return Err(StorageError::Io);}
+                *dst &= *src;
+            }Ok(())
+        }
+    }
+    #[test] fn independent_erase_and_bounds(){
+        assert!(FlashSlots::new(Fake([255;512]),1,511).is_err());
+        assert!(FlashSlots::new(Fake([255;512]),0,256).is_err());
+        let mut s=FlashSlots::new(Fake([255;512]),0,512).unwrap();
+        s.write(0,&[0;RECORD_LEN]).unwrap();
+        s.write(1,&[42;RECORD_LEN]).unwrap();
+        assert_eq!(s.read(0).unwrap(),[0;RECORD_LEN]);
+        assert_eq!(s.read(1).unwrap(),[42;RECORD_LEN]);
+        assert!(s.read(2).is_err());
+    }
+}
