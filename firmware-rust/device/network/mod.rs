@@ -42,3 +42,5 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         Mode::Off => {}
     }
 }
+
+pub mod control;
