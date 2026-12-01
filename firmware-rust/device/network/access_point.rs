@@ -4,7 +4,7 @@ use embassy_net::{Config, Ipv4Cidr, StackResources, StaticConfigV4};
 use embassy_time::{Duration,Timer};
 use esp_radio::wifi::{self, Interface, WifiController, ap::AccessPointConfig};
 use log::{info,warn};
-use super::{config,dhcp,RESOURCES,runner};
+use super::{config,dhcp,RESOURCES};
 
 pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:Interface<'static>,seed:u64) {
     let cfg = wifi::Config::AccessPoint(
@@ -19,18 +19,21 @@ pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:
         gateway:None,
         dns_servers:Default::default(),
     });
-    let (stack,task)=embassy_net::new(iface,net,RESOURCES.init(StackResources::new()),seed);
-    spawner.spawn(runner(task).unwrap());
-    spawner.spawn(dhcp::dhcp_server(stack).unwrap());
-    if !config::WEB_TOKEN.is_empty() { spawner.spawn(super::web::serve(stack).unwrap()); }
-    let _controller=controller;
-    let mut was_up=false;
-    loop {
-        let up=stack.is_link_up();
-        if up!=was_up {
-            info!("[wifi] mode=ap state={} ip={}",if up {"link_up"}else{"link_down"},dhcp::AP_ADDR);
-            was_up=up;
+    let (stack,mut task)=embassy_net::new(iface,net,RESOURCES.init(StackResources::new()),seed);
+    let _ = spawner;
+    let services=async {
+        if config::WEB_TOKEN.is_empty(){
+            dhcp::dhcp_server(stack).await;
+        }else{
+            embassy_futures::join::join(dhcp::dhcp_server(stack),super::web::serve(stack)).await;
         }
-        Timer::after(Duration::from_secs(1)).await;
-    }
+    };
+    let stop=async {
+        loop {
+            if super::control::wait().await==super::control::Request::StopAp{return;}
+        }
+    };
+    embassy_futures::select::select3(task.run(),services,stop).await;
+    info!("[wifi] mode=ap state=services_stopped");
+    // Controller drops only after scoped socket futures have been dropped.
 }
