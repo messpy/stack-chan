@@ -25,6 +25,7 @@ export type SettingsViewContext = {
     language: SupportedLocale
     timezone: TimezoneId
     volume: number
+    startupWifiAtBoot?: boolean
   }
   actions: {
     exit(): void
@@ -38,6 +39,7 @@ export type SettingsViewContext = {
     selectLanguage(locale: SupportedLocale): void
     saveTimezone(timezone: TimezoneId): void
     saveVolume(volume: number): void
+    setStartupWifiAtBoot?(enabled: boolean): void
   }
 }
 

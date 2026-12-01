@@ -6,11 +6,11 @@ const headURL='data:text/javascript;base64,'+Buffer.from('const trace=()=>{};\n'
 const jogURL='data:text/javascript;base64,'+Buffer.from(fs.readFileSync(new URL('../../host/app/archive-head-jog.js',import.meta.url),'utf8')).toString('base64');
 const {createLANMonitor}=await import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync(new URL('../../host/app/archive-lan-monitor.js',import.meta.url),'utf8').replace("'archive-head-motion'",JSON.stringify(headURL)).replace("'archive-head-jog'",JSON.stringify(jogURL))).toString('base64'));
 function setup(){
- let time=0,tick,claimed=0,released=0,frameClosed=0,cameraStopped=0,speech,failInput=false;
- const inputs=[],calls=[];
+ let time=0,tick,claimed=0,released=0,frameClosed=0,cameraStopped=0,speech,failInput=false,failJpeg=false;
+ const inputs=[],calls=[],diagnostics=[];
  const robot={hideBalloon:()=>calls.push(['hideBalloon']),showBalloon:(...args)=>calls.push(['showBalloon',...args]),led:{head:{}},pose:{body:{rotation:{y:0,p:0,r:0}}},lookAway:()=>calls.push('lookAway'),setTorque:async value=>calls.push(['torque',value]),setPose:async(pose,duration)=>calls.push(['pose',pose.rotation,duration]),lightOff:name=>calls.push(['off',name]),lightOn:(...args)=>calls.push(['color',...args]),lightRainbow:name=>calls.push(['rainbow',name]),camera:{capture:async()=>({buffer:new ArrayBuffer(2),width:1,height:1,imageType:'rgb565le',close(){frameClosed++}}),stop(){cameraStopped++}}};
- const monitor=createLANMonitor({robot,claim(){claimed++},release(){released++},now:()=>time,repeat:fn=>(tick=fn,1),cancel:()=>{},token:()=>`session-${claimed}`,createInput(options){const input={channels:2,closed:false,start(){if(failInput)throw Error('microphone start failure')},close(){this.closed=true},read(){return this.chunk},push(chunk){this.chunk=chunk;options.onReadable()}};inputs.push(input);return input},convertPCM:raw=>({buffer:raw}),speak:async (text,options)=>{calls.push(['speak',text,options]);if(speech)await speech},jpeg:()=>new Uint8Array([255,216,255,217]).buffer});
- return {monitor,robot,inputs,calls,get released(){return released},get frameClosed(){return frameClosed},get cameraStopped(){return cameraStopped},advance(ms){time+=ms;tick()},failInput(value){failInput=value},deferSpeech(){let resolve;speech=new Promise(r=>resolve=r);return resolve}};
+ const monitor=createLANMonitor({robot,claim(){claimed++},release(){released++},now:()=>time,repeat:fn=>(tick=fn,1),cancel:()=>{},token:()=>`session-${claimed}`,diagnostic:line=>diagnostics.push(line),createInput(options){const input={channels:2,closed:false,start(){if(failInput)throw Error('microphone start failure')},close(){this.closed=true},read(){return this.chunk},push(chunk){this.chunk=chunk;options.onReadable()}};inputs.push(input);return input},convertPCM:raw=>({buffer:raw}),speak:async (text,options)=>{calls.push(['speak',text,options]);if(speech)await speech},jpeg:()=>{if(failJpeg)throw Error('private jpeg detail');return new Uint8Array([255,216,255,217]).buffer}});
+ return {monitor,robot,inputs,calls,diagnostics,get released(){return released},get frameClosed(){return frameClosed},get cameraStopped(){return cameraStopped},advance(ms){time+=ms;tick()},failInput(value){failInput=value},failJpeg(value){failJpeg=value},deferSpeech(){let resolve;speech=new Promise(r=>resolve=r);return resolve}};
 }
 test('exclusive session, identity check, PCM bounded latest audio, concurrent camera',async()=>{
  const f=setup(),id=f.monitor.start().id;
@@ -46,10 +46,15 @@ test('lease loss stops microphone and releases robot; old session cannot access 
  await new Promise(resolve=>setImmediate(resolve));assert.equal(f.monitor.active,false);assert.equal(f.inputs[0].closed,true);assert.equal(f.released,1);
  const next=f.monitor.start().id;assert.notEqual(next,id);await assert.rejects(f.monitor.stop(id));assert.throws(()=>f.monitor.readAudio(id));await f.monitor.stop(next);
 });
-test('capture failure closes camera and next capture can succeed',async()=>{
+test('camera capture and JPEG failures log stage and result without error text',async()=>{
  const f=setup(),id=f.monitor.start().id,original=f.robot.camera.capture;
- f.robot.camera.capture=()=>{throw Error('sensor failure')};await assert.rejects(f.monitor.frame(id),/sensor failure/);assert.equal(f.cameraStopped,1);
- f.robot.camera.capture=original;assert.equal((await f.monitor.frame(id)).byteLength,4);await f.monitor.stop(id);
+ f.robot.camera.capture=()=>{throw Error('private sensor detail')};await assert.rejects(f.monitor.frame(id),/private sensor detail/);assert.equal(f.cameraStopped,1);
+ assert.match(f.diagnostics.join(''),/camera-frame result=failed stage=capture type=Error/);assert.doesNotMatch(f.diagnostics.join(''),/private sensor detail/);
+ f.robot.camera.capture=original;f.failJpeg(true);await assert.rejects(f.monitor.frame(id),/private jpeg detail/);assert.match(f.diagnostics.join(''),/camera-frame result=failed stage=jpeg type=Error/);assert.doesNotMatch(f.diagnostics.join(''),/private jpeg detail/);
+ f.failJpeg(false);assert.equal((await f.monitor.frame(id)).byteLength,4);assert.match(f.diagnostics.join(''),/camera-frame result=ready bytes=4/);
+ await f.monitor.cameraClientFailure(id,'http',503);assert.match(f.diagnostics.join(''),/camera-client result=failed code=http httpStatus=503/);
+ assert.throws(()=>f.monitor.cameraClientFailure(id,'invalid'));
+ await f.monitor.stop(id);assert.match(f.diagnostics.join(''),/session=stopping reason=requested cameraFrames=1/);
 });
 test('microphone start failure leaves session usable',async()=>{
  const f=setup(),id=f.monitor.start().id;f.failInput(true);assert.throws(()=>f.monitor.audio(id,true),/microphone start failure/);assert.equal(f.inputs[0].closed,true);assert.equal(f.monitor.status(id).audio,false);f.failInput(false);

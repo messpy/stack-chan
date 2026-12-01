@@ -8,11 +8,18 @@ function fixture(){
  jog.seed(robot.pose.body.rotation)
  return{jog,robot,moves,torques,timers,async advance(ms){for(let i=0;i<ms;i+=50){clock+=Math.min(50,ms-i);for(const fn of timers.values())fn();await new Promise(setImmediate)}},async held(direction,ms,sequence=1){jog.hold({direction,held:true,sequence});for(let i=0;i<ms;i+=50){if(i&&i%250===0)jog.hold({direction,held:true,sequence});await this.advance(Math.min(50,ms-i))}}}
 }
+const position=fixture()
+position.jog.seed({y:HEAD_JOG_LIMITS.minY,p:HEAD_JOG_LIMITS.maxP,r:0},'measured')
+assert.deepEqual(position.jog.state().position,{horizontal:1,vertical:10,leftLimit:true,rightLimit:false,upLimit:false,downLimit:true,source:'measured'})
+await position.held('left',250)
+assert.equal(position.jog.state().position.source,'target')
+assert.equal(position.jog.state().position.leftLimit,false)
+await position.jog.close()
 const short=fixture();await short.held('right',250);const small=Math.abs(short.jog.state().rotation.y)
 const long=fixture();await long.held('right',1000);assert.ok(Math.abs(long.jog.state().rotation.y)>small*3)
 long.jog.hold({held:false,sequence:2});const stopped=long.moves.length;await long.advance(500);assert.equal(long.moves.length,stopped)
 long.jog.hold({held:true,sequence:1,direction:'right'});await long.advance(500);assert.equal(long.moves.length,stopped,'late renewal after release cannot restart motion')
-const lost=fixture();lost.jog.hold({held:true,sequence:1,direction:'up'});await lost.advance(1500);assert.equal(lost.jog.state().moving,false);const lostCount=lost.moves.length;await lost.advance(1000);assert.equal(lost.moves.length,lostCount)
+const lost=fixture();lost.jog.hold({held:true,sequence:1,direction:'up'});await lost.advance(1200);assert.equal(lost.jog.state().moving,true,'a slow live-camera round trip must not stop the held direction');await lost.advance(700);assert.equal(lost.jog.state().moving,false);const lostCount=lost.moves.length;await lost.advance(1000);assert.equal(lost.moves.length,lostCount)
 for(const direction of ['left','right','up','down']){
  const f=fixture();await f.held(direction,10000)
  const {rotation,atLimit}=f.jog.state();assert.equal(atLimit,true)

@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - stackchan-super
+      - integration/pr117-pr120-super-20261117
       - feat/offline-device-apps-20261116
       - fix/health-debug-log-20261107
       - fix/issue40-memory-recovery-20261107
@@ -35,6 +36,8 @@ on:
       - 'firmware/host/app/lan-archive.js'
       - 'firmware/scripts/lib/archive-issues-33-36.test.mjs'
       - 'firmware/scripts/voice-e2e-cases.json'
+      - 'firmware/scripts/patch-moddable-camera.sh'
+      - 'firmware/scripts/patches/moddable-10.0.2-esp32-camera.patch'
       - '.github/workflows/archive-camera-voice-local.yml'
   workflow_dispatch:
 
@@ -96,6 +99,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+        with:
+          target-branch: "10.0.2"
       - name: Generate throwaway Archive manifest without real credentials
         working-directory: ./firmware
         run: npm run init:archive
@@ -104,6 +109,7 @@ jobs:
         shell: bash
         run: |
           source "$HOME/.local/share/xs-dev-export.sh"
+          bash scripts/patch-moddable-camera.sh
           node scripts/clean.mjs
           npm run build:archive
       - name: Verify firmware binary

@@ -6,11 +6,11 @@ import QRCode from 'piu/QRCode';
 import {uiFont} from 'ui-theme';
 import {HttpServerService,Response} from 'http-server-service';
 import ArchiveHTTPServer,{httpServerDiagnostics} from 'archive-http-server';
-import {getSettingsStatus,openSettings} from 'archive-settings';
-import PAGE from 'archive-web-page';
+import {getSettingsStatus,openSettings,scanNearby,wifiProfileStatus,saveWiFiProfile,connectWiFiProfile,deleteWiFiProfile} from 'archive-settings';
+import PAGE,{WIFI_PAGE} from 'archive-web-page';
 // SD history writes can delay the next request; retain its TCP connection.
 class ControlHTTPServer extends ArchiveHTTPServer {constructor(options){super({...options,keepAlive:60000});}}
-let robot,actions,access,server,lastStartError=false,screenMode='lan',screenQR='waiting';
+let robot,actions,access,server,lastStartError=false,screenMode='lan',screenQR='waiting',monitorFrameResponses=0;
 const mediaName=name=>typeof name==='string'&&/^[a-z0-9-]+\.(bmp|avi|wav|jpg|json)$/.test(name);
 export function controlStatus(){const s=getSettingsStatus();return {ready:!!server,ip:s.connected?s.ip:s.setupIP||'',lanIP:s.connected?s.ip:'',apIP:s.setupIP||'',port:8082,http:httpServerDiagnostics(8082),lan:s.connected,ap:s.setupActive,screenMode,screenQR};}
 export function openControl(mode){
@@ -23,7 +23,7 @@ function protect(handler){return async c=>{
   c.header('Cache-Control','no-store');c.header('Referrer-Policy','no-referrer');c.header('X-Frame-Options','DENY');
   if(!authorized(c))return c.json({error:'本体の「スマホ操作」QRを読み取ってください。'},401);
   const origin=c.req.header('origin');if(origin&&origin.replace(/:80$/,'')!==('http://'+c.req.header('host')).replace(/:80$/,''))return c.json({error:'Invalid origin'},403);
-  try{return await handler(c);}catch(error){trace('[control] request failed: '+String(error?.name||'Error')+'\n');return c.json({error:String(error.message||'本体で処理できませんでした')},503);}
+  try{return await handler(c);}catch(error){const path=c.req.path==='/camera/frame'?'camera-frame':c.req.path==='/rpc'?'rpc':'other';const type=typeof error?.name==='string'&&/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(error.name)?error.name:'Error';trace('[control] request failed endpoint='+path+' type='+type+'\n');return c.json({error:String(error.message||'本体で処理できませんでした')},503);}
 };}
 function startServer(){
   const listener=new HttpServerService({server:ControlHTTPServer,port:8082,maxRequestBodyBytes:20000});
@@ -31,6 +31,12 @@ function startServer(){
   listener.get('/',protect(c=>{c.header('Set-Cookie','sc_device='+access+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400');return new Response(PAGE,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Set-Cookie':'sc_device='+access+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400'}});}));
   for(const [path,name,type] of [['/face-editor','page','text/html'],['/face-editor.js','script','text/javascript'],['/face-format.js','format','text/javascript']])listener.get(path,protect(()=>new Response(faceEditorAsset(name),{headers:{'Content-Type':type+'; charset=utf-8'}})));
   listener.post('/rpc',protect(async c=>{const request=await c.req.json();if(!request||typeof request.op!=='string'||request.op.length>64||request.args!==undefined&&(!request.args||typeof request.args!=='object'||Array.isArray(request.args)))return c.json({error:'Invalid command'},400);return c.json(await actions.execute({op:request.op,args:request.args||{}}));}));
+  listener.get('/wifi',protect(c=>new Response(WIFI_PAGE,{headers:{'Content-Type':'text/html; charset=utf-8'}})));
+  listener.get('/wifi/profiles',protect(c=>c.json(wifiProfileStatus())));
+  listener.post('/wifi/scan',protect(async c=>c.json(await scanNearby())));
+  listener.post('/wifi/save',protect(async c=>c.json(saveWiFiProfile(await c.req.json()))));
+  listener.post('/wifi/connect',protect(async c=>c.json(connectWiFiProfile(await c.req.json()))));
+  listener.post('/wifi/delete',protect(async c=>c.json(deleteWiFiProfile(await c.req.json()))));
   listener.get('/status',protect(async c=>c.json(await actions.execute({op:'/status',args:{}}))));
   // Explicitly authenticated, read-only, bounded metrics; no raw logs or secrets.
   listener.get('/diagnostics',protect(async c=>c.json(await actions.execute({op:'/diagnostics/status',args:{}}))));
@@ -38,7 +44,13 @@ function startServer(){
   listener.get('/file',protect(c=>{const name=c.req.query('name'),offset=Number(c.req.query('offset')||0),length=Number(c.req.query('length')||32768);if(!mediaName(name)||!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(length)||length<1||length>32768)return c.json({error:'Invalid range'},400);return new Response(actions.read(name,offset,length),{headers:{'Content-Type':'application/octet-stream'}});}));
   listener.get('/media',protect(c=>{const name=c.req.query('name');if(!mediaName(name))return c.json({error:'Invalid file'},400);const data=actions.read(name,0,2*1024*1024,true);const type=name.endsWith('.bmp')?'image/bmp':name.endsWith('.jpg')?'image/jpeg':name.endsWith('.wav')?'audio/wav':name.endsWith('.avi')?'video/x-msvideo':'application/json';return new Response(data,{headers:{'Content-Type':type,'Content-Length':String(data.byteLength),'Cache-Control':'no-store'}});}));
   listener.get('/monitor/audio',protect(c=>new Response(actions.monitorAudio(c.req.query('session')),{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store'}})));
-  listener.get('/camera/frame',protect(async c=>new Response(await actions.preview(c.req.query('session')),{headers:{'Content-Type':'image/jpeg','Cache-Control':'no-store'}})));
+  listener.get('/camera/frame',protect(async c=>{
+    const startedAt=Date.now(),image=await actions.preview(c.req.query('session'));
+    const response=new Response(image,{headers:{'Content-Type':'image/jpeg','Cache-Control':'no-store'}});
+    monitorFrameResponses++;
+    if(monitorFrameResponses===1||monitorFrameResponses%10===0)trace('[control] camera-frame response=prepared count='+monitorFrameResponses+' bytes='+(image?.byteLength??image?.length??0)+' elapsedMs='+Math.max(0,Date.now()-startedAt)+'\n');
+    return response;
+  }));
   listener.get('/messages',protect(c=>c.json(actions.messages())));
   for(const op of ['photo','record','audio'])listener.post('/'+op,protect(async c=>c.json(await actions.execute({op:'/'+op,args:{}}))));
   server=listener;

@@ -16,14 +16,97 @@ import {HttpServerService,Response} from 'http-server-service';
 import {getSettings,changeSettings,vaultStatus,vaultSelfTest,randomHex} from 'archive-vault';
 
 let robot,monitor,server,expiry,connectionTimeout,ntp,reconnectTimer;
-function configuredWiFi(){
- const saved=getSettings().wifi;if(saved?.ssid)return saved;
- const ssid=readStoredWiFiPreference('ssid');
- return ssid?{ssid,password:readStoredWiFiPreference('password')}:undefined;
+let startupWifiClosed;
+const MAX_WIFI_PROFILES = 8;
+let nextProfile = 0;
+let stationSSID = '';
+function wifiProfiles(settings) {
+  const profiles = [];
+  for (const profile of [settings.wifi, ...(settings.wifiProfiles ?? [])]) {
+    if (profile?.ssid && !profiles.some(saved => saved.ssid === profile.ssid)) profiles.push(profile);
+  }
+  return profiles;
+}
+function configuredWiFiProfiles() {
+  const settings = getSettings();
+  const profiles = wifiProfiles(settings);
+  if (profiles.length || Array.isArray(settings.wifiProfiles)) return profiles;
+  const ssid = readStoredWiFiPreference('ssid');
+  return ssid ? [{ssid, password: readStoredWiFiPreference('password')}] : [];
+}
+function configuredWiFi() { return configuredWiFiProfiles()[0]; }
+function storeWiFi(settings, name, pass, prefer) {
+  const profiles = wifiProfiles(settings);
+  const existing = profiles.find(profile => profile.ssid === name);
+  if (!existing && profiles.length >= MAX_WIFI_PROFILES) throw new Error('Wi-Fiは8件まで保存できます');
+  const profile = {ssid: name, password: pass || existing?.password || ''};
+  settings.wifiProfiles = [...profiles.filter(saved => saved.ssid !== name), profile];
+  if (prefer || !settings.wifi) settings.wifi = profile;
+  else if (settings.wifi.ssid === name) settings.wifi = profile;
+}
+function validWiFi(name, pass) {
+  return typeof name === 'string' && name.trim().length > 0 && byteLength(name) <= 32 &&
+    typeof pass === 'string' && byteLength(pass) <= 64 &&
+    (!pass || byteLength(pass) >= 8) && (byteLength(pass) !== 64 || /^[a-fA-F0-9]{64}$/.test(pass));
+}
+export function wifiProfileStatus() {
+  return {profiles: configuredWiFiProfiles().map(profile => profile.ssid), preferred: configuredWiFi()?.ssid ?? '',
+    connected, stationSSID: connected ? stationSSID : '', connection, error};
+}
+export function saveWiFiProfile({ssid: name, password: pass = '', prefer = false} = {}) {
+  if (!validWiFi(name, pass)) throw new Error('SSIDとWi-Fiパスワードを確認してください');
+  changeSettings(settings => {
+    if (!settings.wifi) settings.wifi = configuredWiFi();
+    storeWiFi(settings, name, pass, prefer);
+  });
+  trace('[wifi-profiles] saved count=' + configuredWiFiProfiles().length + '\n');
+  if (prefer) {
+    trace('[wifi-profiles] preferred profile changed\n');
+    queueWiFiConnection();
+  }
+  return wifiProfileStatus();
+}
+export function connectWiFiProfile({ssid: name} = {}) {
+  const profile = configuredWiFiProfiles().find(saved => saved.ssid === name);
+  if (!profile) throw new Error('保存済みのWi-Fiを選んでください');
+  changeSettings(settings => { settings.wifi = profile; });
+  trace('[wifi-profiles] connection requested\n');
+  queueWiFiConnection();
+  return {scheduled: true};
+}
+export function deleteWiFiProfile({ssid: name} = {}) {
+  const profiles = configuredWiFiProfiles();
+  if (!profiles.some(profile => profile.ssid === name)) throw new Error('保存済みのWi-Fiを選んでください');
+  const remaining = profiles.filter(profile => profile.ssid !== name);
+  changeSettings(settings => {
+    settings.wifi = remaining[0] ?? null;
+    settings.wifiProfiles = remaining;
+  });
+  nextProfile = 0;
+  if (stationSSID === name) {
+    if (remaining.length) queueWiFiConnection();
+    else Timer.set(() => {
+      if (configuredWiFiProfiles().length) return;
+      if (connectionTimeout !== undefined) Timer.clear(connectionTimeout);
+      if (reconnectTimer !== undefined) Timer.clear(reconnectTimer);
+      connectionTimeout = reconnectTimer = undefined;
+      connected = false;
+      connection = 'offline';
+      error = '';
+      WiFi.disconnect();
+    }, 500);
+  }
+  trace('[wifi-profiles] removed count=' + remaining.length + '\n');
+  return wifiProfileStatus();
+}
+let queuedConnection;
+function queueWiFiConnection() {
+  if (queuedConnection !== undefined) Timer.clear(queuedConnection);
+  queuedConnection = Timer.set(() => { queuedConnection = undefined; reconnectSavedWiFi(); }, 500);
 }
 let reconnectDelay=3000;
 function scheduleReconnect(){if(reconnectTimer||!configuredWiFi()?.ssid)return;const delay=reconnectDelay;reconnectDelay=Math.min(60000,reconnectDelay*2);reconnectTimer=Timer.set(()=>{reconnectTimer=undefined;if(!connected&&connection!=='connecting')connectSaved();},delay);}
-export function reconnectSavedWiFi(){connectSaved();return getSettingsStatus();}
+export function reconnectSavedWiFi(){nextProfile=0;connectSaved();return getSettingsStatus();}
 let active=false,ssid='',password='',key='',connected=false,connection='offline',error='';
 let httpRequests=0,lastHttpStatus=0,lastDisconnectReason;
 let httpConnections=0,httpHeaders=0,httpErrors=0;
@@ -56,7 +139,13 @@ function ensureMonitor(){
   });
 }
 function connectSaved(){
-  const wifi=configuredWiFi();if(!wifi?.ssid)return;
+  const profiles=configuredWiFiProfiles();
+  if(!profiles.length)return;
+  const index=nextProfile % profiles.length;
+  const wifi=profiles[index];
+  nextProfile=(index+1) % profiles.length;
+  stationSSID=wifi.ssid;
+  trace('[wifi-profiles] attempt index='+(index+1)+' count='+profiles.length+'\n');
   if(reconnectTimer){Timer.clear(reconnectTimer);reconnectTimer=undefined;}
   ensureMonitor();connected=false;connection='connecting';error='';
   if(connectionTimeout)Timer.clear(connectionTimeout);
@@ -95,9 +184,9 @@ function protect(handler){return async c=>{
   try{const result=await handler(c);lastHttpStatus=result.status??200;return result;}catch(_){lastHttpStatus=400;error='保存できませんでした。Wi-Fi名・パスワードの文字数とSDカードを確認してください。';trace('[settings] settings request failed\n');return c.json({error},400);}
 };}
 export function openSettings(keepStation=false){
-  if(active){if(keepStation&&!connected&&configuredWiFi()?.ssid)Timer.set(connectSaved,300);return {...getSettingsStatus(),wifiQR:`WIFI:T:WPA;S:${ssid};P:${password};;`,pageQR:address+'?k='+key};}
+  if(active){if(keepStation&&!connected&&configuredWiFi()?.ssid)Timer.set(connectSaved,300);return {...getSettingsStatus(),setupSSID:ssid,setupPassword:password,wifiQR:`WIFI:T:WPA;S:${ssid};P:${password};;`,pageQR:address+'?k='+key};}
   ensureMonitor();ssid='StackChan-'+String(Net.get('MAC')??'5AD0').replace(/:/g,'').slice(-4).toUpperCase();
-  password=randomHex().slice(0,12);key=randomHex();ssid+='-'+key.slice(0,4).toUpperCase();
+  password='12345678';key=randomHex();ssid+='-'+key.slice(0,4).toUpperCase();
   apClients=0;setupDeadline=Date.now()+1800000;
   const stationIP=Net.get('IP','station');
   WiFi.mode=keepStation?(WiFi.Mode.station|WiFi.Mode.accessPoint):WiFi.Mode.accessPoint;
@@ -121,18 +210,18 @@ export function openSettings(keepStation=false){
     if(!name&&!apiToken&&body.provider===undefined)throw new Error('empty');
     changeSettings(data=>{
       if(body.provider!==undefined)data.conversationProvider=body.provider;
-      if(name)data.wifi={ssid:name,password:!pass&&data.wifi?.ssid===name?data.wifi.password:pass};
+      if(name){if(!data.wifi)data.wifi=configuredWiFi();storeWiFi(data,name,pass,true);}
       if(apiToken){if(!Object.hasOwn(data.api,apiName)&&Object.keys(data.api).length>=8)throw new Error('limit');data.api[apiName]=apiToken.trim();}
     });
     trace('[settings] encrypted configuration saved to SD\n');
-    if(name)Timer.set(connectSaved,500);
+    if(name)queueWiFiConnection();
     return c.json({saved:true,encrypted:true});
   }));
   server.post('/finish',protect(c=>{Timer.set(()=>{closeSettings();robot.ui.showFace();},500);return c.json({ok:true});}));
   expiry=Timer.set(()=>{closeSettings();robot.ui.showFace();},1800000);
   if(keepStation&&!stationIP&&configuredWiFi()?.ssid)Timer.set(connectSaved,300);
-  trace('[settings] setup AP and local settings server started\n');
-  return {...getSettingsStatus(),wifiQR:`WIFI:T:WPA;S:${ssid};P:${password};;`,pageQR:address+'?k='+key};
+  trace('[settings] setup AP started with fixed passphrase\n');
+  return {...getSettingsStatus(),setupSSID:ssid,setupPassword:password,wifiQR:`WIFI:T:WPA;S:${ssid};P:${password};;`,pageQR:address+'?k='+key};
 }
 export function settingsHttpSelfTest(options={}){
   if(!active)return Promise.resolve({error:'Setup AP is closed'});
@@ -157,12 +246,21 @@ function createScreen(context){
   return {content:new Container(null,{left:0,right:0,top:0,bottom:0,skin:new Skin({fill:'white'}),contents:[
     new Label(null,{left:4,top:0,width:148,height:23,style:styles.compact,string:'1. Wi-Fiへ接続'}),
     new Label(null,{right:4,top:0,width:148,height:23,style:styles.compact,string:'2. 設定ページ'}),first,second,
-    new Text(null,{left:8,right:8,top:153,bottom:0,style:styles.compact,string:'1 接続（ネットなしでOK）→ 2 開く\nWi-Fiを入力し保存。HTTP: 192.168.4.1'})
-  ]})};
+    new Text(null,{left:8,right:8,top:153,bottom:0,style:styles.compact,string:'SSID: '+session.setupSSID+'\nパスワード: '+session.setupPassword+'\nURL: '+session.pageQR})
+  ]}),dispose(){closeSettings();if(startupWifiClosed){const finish=startupWifiClosed;startupWifiClosed=undefined;finish();}}};
+}
+export function openStartupWifi(){
+  return new Promise(resolve=>{
+    startupWifiClosed=resolve;
+    try{
+      if(!robot?.ui?.application?.behavior?.launchMiniApp('wifi-settings'))throw new Error('Wi-Fi settings view unavailable');
+      trace('[startup] StackChan WiFi AP opened; credentials shown on device screen\n');
+    }catch(_){startupWifiClosed=undefined;resolve();trace('[startup] StackChan WiFi AP could not be opened\n');}
+  });
 }
 export function startSettings(context){
   robot=context;
-  try{getSettings();ensureMonitor();if(Net.get('IP','station')){connected=true;connection='connected';}else if(configuredWiFi()?.ssid)connectSaved();}catch(_){trace('[settings] SD configuration unavailable\n');}
+  try{getSettings();ensureMonitor();if(Net.get('IP','station')){connected=true;connection='connected';stationSSID=configuredWiFi()?.ssid??'';}else if(configuredWiFi()?.ssid)connectSaved();}catch(_){trace('[settings] SD configuration unavailable\n');}
   robot.ui.miniApps.register({id:'wifi-settings',hidden:true,title:'Wi-Fiを設定',create:createScreen});
 }
 export {vaultSelfTest};

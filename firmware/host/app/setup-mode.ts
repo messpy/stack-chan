@@ -68,6 +68,7 @@ export function startSetupMode(application: SettingsApplication): Promise<SetupM
       language: getLocalizationLanguage(),
       timezone: preferences.time.timezone as TimezoneId,
       volume: preferences.tts.volume as number,
+      startupWifiAtBoot: preferences.ui?.startupWifiAtBoot !== 'false',
     }
     const volumeSpeaker = new Speaker({ volume: viewState.volume })
     const volumePreviewQueue = new VolumePreviewQueue({
@@ -95,6 +96,7 @@ export function startSetupMode(application: SettingsApplication): Promise<SetupM
         selectLanguage: (locale: SupportedLocale) => applyLanguage(locale, true),
         saveTimezone,
         saveVolume,
+        setStartupWifiAtBoot,
       },
     }
 
@@ -178,6 +180,13 @@ export function startSetupMode(application: SettingsApplication): Promise<SetupM
 
     function saveVolume(value: number) {
       applyVolume(value, true, true)
+    }
+
+    function setStartupWifiAtBoot(enabled: boolean) {
+      viewState.startupWifiAtBoot = enabled
+      Preference.set(DOMAIN.ui, 'startupWifiAtBoot', enabled ? 'true' : 'false')
+      trace('[settings] startup StackChan WiFi option ' + (enabled ? 'enabled' : 'disabled') + '\n')
+      showView(currentViewId)
     }
 
     function scanNetworks() {

@@ -1,6 +1,6 @@
 import { MINI_APP_BAR_HEIGHT, type RegisteredMiniApp } from 'mini-app'
-import type { Content as PiuContent } from 'piu/MC'
-import { Column, Container, Label, Scroller } from 'piu/MC'
+import type { Content as PiuContent, Scroller as PiuScroller } from 'piu/MC'
+import { Behavior, Column, Container, Label, Scroller } from 'piu/MC'
 import { ActionButton } from 'ui-controls'
 import { uiStyles } from 'ui-theme'
 
@@ -8,6 +8,30 @@ export type MiniAppLauncherData = Readonly<{
   apps: readonly RegisteredMiniApp[]
   onLaunch(id: string): void
 }>
+
+class LauncherScrollerBehavior extends Behavior {
+  anchor = 0
+  startY = 0
+  waiting = false
+
+  onTouchBegan(content: PiuContent, _id: number, _x: number, y: number) {
+    const scroller = content as PiuScroller
+    this.anchor = scroller.scroll.y ?? 0
+    this.startY = y
+    this.waiting = true
+  }
+
+  onTouchMoved(content: PiuContent, id: number, x: number, y: number, ticks: number) {
+    const scroller = content as PiuScroller
+    const delta = y - this.startY
+    if (this.waiting) {
+      if (Math.abs(delta) < 8) return
+      this.waiting = false
+      scroller.captureTouch(id as unknown as string, x, y, ticks)
+    }
+    scroller.scrollTo(0, this.anchor - delta)
+  }
+}
 
 export const MiniAppLauncher = Container.template(($: MiniAppLauncherData) => {
   const styles = uiStyles()
@@ -33,7 +57,9 @@ export const MiniAppLauncher = Container.template(($: MiniAppLauncherData) => {
             top: 8,
             bottom: 8,
             active: true,
+            backgroundTouch: true,
             clip: true,
+            Behavior: LauncherScrollerBehavior,
             contents: [new Column(null, { left: 0, right: 0, top: 0, contents: rows })],
           }),
         ]

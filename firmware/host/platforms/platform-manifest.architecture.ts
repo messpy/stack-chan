@@ -179,6 +179,18 @@ describe('Stack-chan platform manifest', () => {
     )
   })
 
+  test('CoreS3 routes ordinary and TLS allocations to PSRAM while keeping the camera DMA policy', () => {
+    const memoryConfig = readJson('host/platforms/m5stackchan_cores3/manifest.json').esp32Config
+    assert.equal(memoryConfig.CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL, '1024')
+    assert.equal(memoryConfig.CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL, '98304')
+    assert.equal(memoryConfig.CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC, 'n')
+    assert.equal(memoryConfig.CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC, 'y')
+    assert.match(coreS3SdkconfigSource, /^CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024$/m)
+    assert.match(coreS3SdkconfigSource, /^CONFIG_SPIRAM_SPEED_40M=y$/m)
+    assert.match(coreS3SdkconfigSource, /^CONFIG_CAMERA_DMA_BUFFER_SIZE_MAX=16384$/m)
+    assert.doesNotMatch(coreS3SdkconfigSource, /^CONFIG_CAMERA_PSRAM_DMA=y$/m)
+  })
+
   test('the M5StackChan CoreS3 smoke MOD exercises hardware APIs and documents real npm scripts', () => {
     const smokeSource = readFileSync('mods/examples/m5stackchan_smoke/mod.js', 'utf8')
     const smokeDocs = readFileSync('docs/m5stackchan-cores3-smoke.md', 'utf8')

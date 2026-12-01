@@ -1,4 +1,4 @@
-export type StartupChoice = 'boot' | 'mods' | 'settings'
+export type StartupChoice = 'boot' | 'mods' | 'settings' | 'wifi'
 
 export const STARTUP_AUTO_BOOT_DELAY_MS = 3000
 
@@ -14,9 +14,10 @@ export type StartupChoiceTimer = {
 
 export type StartupChoiceDependencies = {
   timer: StartupChoiceTimer
-  showStartupSplash(options: { onMods?: () => void; onSettings?: () => void }): unknown
+  showStartupSplash(options: { onMods?: () => void; onSettings?: () => void; onWiFi?: () => void }): unknown
   autoBootDelayMs?: number
   enableMods?: boolean
+  enableWiFi?: boolean
 }
 
 export function waitForStartupChoice<Application>({
@@ -24,10 +25,11 @@ export function waitForStartupChoice<Application>({
   showStartupSplash,
   autoBootDelayMs = STARTUP_AUTO_BOOT_DELAY_MS,
   enableMods = false,
+  enableWiFi = false,
 }: StartupChoiceDependencies): Promise<StartupChoiceResult<Application>> {
   return new Promise((resolve) => {
     let isResolved = false
-    const handles: { autoBoot?: unknown; mods?: unknown; settings?: unknown } = {}
+    const handles: { autoBoot?: unknown; mods?: unknown; settings?: unknown; wifi?: unknown } = {}
     const clearTimer = (handle: unknown | undefined) => {
       if (handle !== undefined) {
         timer.clear(handle)
@@ -40,6 +42,7 @@ export function waitForStartupChoice<Application>({
       clearTimer(handles.autoBoot)
       clearTimer(handles.mods)
       clearTimer(handles.settings)
+      clearTimer(handles.wifi)
       resolve({ choice, application })
     }
 
@@ -52,6 +55,11 @@ export function waitForStartupChoice<Application>({
       onSettings: () => {
         handles.settings = timer.set(() => choose('settings', application), 0)
       },
+      onWiFi: enableWiFi
+        ? () => {
+            handles.wifi = timer.set(() => choose('wifi', application), 0)
+          }
+        : undefined,
     }) as Application
     handles.autoBoot = timer.set(() => choose('boot', application), autoBootDelayMs)
   })

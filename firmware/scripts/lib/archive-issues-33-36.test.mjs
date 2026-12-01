@@ -35,6 +35,8 @@ function photoHarness(options = {}) {
     photoActive: false,
     photoDiagnostics: {phase:'idle',saved:false},
     Date, trace: () => undefined, id: () => '42',
+    heapStatus: () => ({internalFree: events.includes('camera-close') ? 125000 : 100000}),
+    markHeap: (_, heap) => heap,
     encodeJPEG: () => new Uint8Array([1, 2, 3]),
     save: () => events.push('save'),
     describeImage: async () => ({ analysis: { status: 'complete', text: '確認' } }),
@@ -44,7 +46,7 @@ function photoHarness(options = {}) {
       handoffs.push('hold')
       if(options.releaseAtSuspend)context.busy=false
       let released=false
-      return () => {if(!released){released=true;handoffs.push('release')}}
+      return () => {if(!released){released=true;handoffs.push('release');events.push('release')}}
     },
     speakPhotoResult: async () => handoffs.push('speak'),
   }
@@ -63,20 +65,23 @@ function photoHarness(options = {}) {
       return { buffer: new ArrayBuffer(4), width: 176, height: 144, imageType: 'rgb565le', close: () => events.push('close') }
     },
     async stop() { events.push('stop'); if (options.failStop) throw Error('stop failed') },
+    async close() { events.push('camera-close'); if (options.failClose) throw Error('close failed') },
   }}
   return { context, robot, events, handoffs, resume, photo: vm.runInNewContext(photoSource + '\nphoto', context) }
 }
 
-test('photo starts, captures and stops before releasing busy', async () => {
+test('photo releases the native camera before handing back to voice', async () => {
   const h = photoHarness()
   const result = await h.photo(h.robot, { analyze: false })
   assert.equal(result.name, 'photo-42.jpg')
-  assert.deepEqual(h.events, ['start', 'capture', 'save', 'close', 'stop'])
+  assert.deepEqual(h.events, ['start', 'capture', 'save', 'close', 'stop', 'camera-close', 'release'])
   assert.equal(h.context.photoActive, false)
   assert.equal(h.context.busy, false)
   assert.equal(h.context.photoDiagnostics.phase,'complete')
   assert.equal(h.context.photoDiagnostics.saved,true)
   assert.equal(h.context.photoDiagnostics.jpegBytes,3)
+  assert.equal(h.context.photoDiagnostics.cameraReleaseMemory.beforeClose,100000)
+  assert.equal(h.context.photoDiagnostics.cameraReleaseMemory.afterClose,125000)
   assert.deepEqual(h.handoffs,['hold','release'])
 })
 
@@ -145,14 +150,15 @@ test('photo lease remains exclusive during image analysis and releases on analys
 })
 
 test('camera failures still try stop and release the lock', async () => {
-  for (const option of [{ failStart: true }, { failCapture: true }, { failStop: true }]) {
+  for (const option of [{ failStart: true }, { failCapture: true }, { failStop: true }, { failClose: true }]) {
     const h = photoHarness(option)
     await assert.rejects(h.photo(h.robot, { analyze: false }))
     assert.equal(h.context.photoActive, false)
     assert.equal(h.context.busy, false)
-    assert.ok(h.events.includes('stop'))
+    assert.ok(h.events.indexOf('stop') < h.events.indexOf('camera-close'))
+    assert.ok(h.events.indexOf('camera-close') < h.events.indexOf('release'))
     assert.equal(h.context.photoDiagnostics.phase,'error')
-    assert.equal(h.context.photoDiagnostics.saved,option.failStop===true)
+    assert.equal(h.context.photoDiagnostics.saved,(option.failStop??option.failClose)===true)
     assert.ok(h.context.photoDiagnostics.errorStage)
     assert.deepEqual(h.handoffs,['hold','release'])
   }
