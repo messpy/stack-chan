@@ -1,7 +1,7 @@
 name: StackChan Rust core
 on:
   push:
-    branches: [stackchansuperrust]
+    branches: [stackchan-super-rust]
     paths:
       - 'firmware-rust/**'
       - '.github/workflows/stackchan-rust-core.yml'
