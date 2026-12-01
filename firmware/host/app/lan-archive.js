@@ -392,7 +392,12 @@ export function startArchive(robot) {
     }
   });
   const koeact=createKoeAct({robot,pause:pauseDirectChat,resume:resumeDirectChat,claim:()=>{if(busy||photoActive||monitor.active||reminderStatus().ringing)return false;busy=true;return true;},release:()=>{busy=false;},canAct:()=>!reminderStatus().ringing&&!reminderStatus().items.some(r=>r.status==='pending')});
-  const irRemote=createIRRemote({read:()=>getSettings().irRemote,save:value=>changeSettings(data=>{data.irRemote=value;}),backend:irNative,builtIn:irNative.builtInAvailable(),available:()=>!busy&&!photoActive&&!monitor.active&&!directChatStatus().busy&&!reminderStatus().ringing});
+  const irRemote=createIRRemote({read:()=>getSettings().irRemote,save:value=>changeSettings(data=>{data.irRemote=value;}),backend:irNative,builtIn:irNative.builtInAvailable(),available:()=>!busy&&!photoActive&&!monitor.active&&!directChatStatus().busy&&!reminderStatus().ringing,
+    onWaiting:waiting=>{
+      if(waiting)robot.lightBlink('head',48,40,0,400);
+      else robot.lightOff('head');
+    },
+    log:message=>trace('[ir] '+message+'\n')});
   globalThis.stackchanIRVoice=text=>{if(!irRemote.voice(text,true))return false;const paused=pauseDirectChat();try{return irRemote.voice(text);}finally{if(paused)resumeDirectChat();}};
   Timer.repeat(()=>irRemote.tick(),100);
   const textRequest=createTextRequest({run:webTextTurn});
@@ -436,6 +441,9 @@ export function startArchive(robot) {
       else if(request.op==='/ir/learn/start')result=irRemote.learn(request.args);
       else if(request.op==='/ir/learn/cancel')result=irRemote.cancel();
       else if(request.op==='/ir/send')result=irRemote.send(request.args?.id);
+      else if(request.op==='/ir/export')result=irRemote.exportSignal(request.args?.id);
+      else if(request.op==='/ir/trace/start')result=irRemote.startTrace();
+      else if(request.op==='/ir/trace/status')result=irRemote.traceStatus();
       else if(request.op==='/ir/delete')result=irRemote.delete(request.args);
       else if(request.op==='/ai-schedule/status')result=aiSchedule.status();
       else if(request.op==='/ai-schedule/configure')result=aiSchedule.configure(request.args);
