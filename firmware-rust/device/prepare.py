@@ -78,15 +78,15 @@ def main():
     bsp = board / "src/board/cores3.rs"
     bsp_mod = board / "src/board/mod.rs"
     bsp_text = bsp.read_text()
-    if "pub fn init_face_only(" in bsp_text:
+    if "pub fn initialize(" in bsp_text:
         raise ValueError("face-only BSP already present")
     # The reference BSP enables torque during probe. Our opted-in profile only
     # probes at boot; a deliberate command sets the goal and requests torque.
     bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
-    bsp.write_text(bsp_text + "\n" + (root / "device/face_board.rs").read_text())
-    bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::init_face_only;\n')
-    shutil.copy2(root / "device/face_main.rs", main_rs)
-    shutil.copy2(root / "device/face_render.rs", board / "src/super_face.rs")
+    bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
+    bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::initialize;\n')
+    shutil.copy2(root / "device/main.rs", main_rs)
+    shutil.copy2(root / "device/face/render.rs", board / "src/super_face.rs")
     shutil.copytree(root / "device/network", board / "src/super_network")
     shutil.copytree(root / "device/runtime", board / "src/super_runtime")
     mode = generate(board / "src/super_network/config.rs", source=value if opt=="--wifi-config" else None, fixture=value if opt=="--wifi-fixture" else None)
