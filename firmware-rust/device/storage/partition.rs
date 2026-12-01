@@ -8,7 +8,7 @@ pub fn locate(table:&[u8],capacity:u32)->Result<(u32,u32),StorageError>{
         if e[..2]!=[0xaa,0x50]{return Err(StorageError::Invalid);}
         let offset=u32::from_le_bytes(e[4..8].try_into().map_err(|_|StorageError::Invalid)?);
         let size=u32::from_le_bytes(e[8..12].try_into().map_err(|_|StorageError::Invalid)?);
-        if size==0 || offset.checked_add(size).ok_or(StorageError::Invalid)?>capacity{return Err(StorageError::Invalid);}
+        if size==0 || offset<0x9000 || offset.checked_add(size).ok_or(StorageError::Invalid)?>capacity{return Err(StorageError::Invalid);}
         if &e[12..22]==b"scsettings" && e[22]==0 {
             if found.is_some() || e[2]!=1 || e[3]!=0x40 || offset<0x10000 || offset%4096!=0 || size!=8192 || e[28..32]!=[0;4] {
                 return Err(StorageError::Invalid);
