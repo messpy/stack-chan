@@ -18,3 +18,5 @@ mod boot;
 fn main() -> ! {
     boot::start()
 }
+
+mod storage;
