@@ -20,7 +20,7 @@ async fn runner(mut runner: Runner<'static, Interface<'static>>) {
 }
 
 #[embassy_executor::task]
-pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng) {
+pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, _settings: stackchan_super_core::storage::multi::Settings) {
     let mode = config::MODE;
     if validate(mode, config::SSID, config::PASSWORD).is_err() {
         warn!("[wifi] state=failed reason=invalid_config");
