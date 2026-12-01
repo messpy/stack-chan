@@ -5,3 +5,5 @@ pub use offline::{Observation, OfflinePolicy};
 pub mod wifi;
 
 pub mod web;
+
+pub mod profiles;
