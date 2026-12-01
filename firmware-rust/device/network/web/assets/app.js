@@ -36,7 +36,12 @@ $("connect").addEventListener("click",()=>{
   if(busy)return;
   token=$("token").value.trim();$("token").value="";
   if(!/^[0-9a-f]{32}$/.test(token)){authenticated=false;$("status").textContent="32文字の16進トークンが必要です";controls();return;}
-  run(status);
+  run(async()=>{
+    await status();
+    const now=new Date();
+    await request("/api/clock/sync/"+Math.floor(now.getTime()/1000)+"/"+(-now.getTimezoneOffset()),"POST");
+    $("status").textContent="接続中 · スマホ時刻同期済み（RAM）";
+  });
 });
 buttons.forEach(button=>button.addEventListener("click",()=>run(async()=>{
   await request("/api/expression/"+button.dataset.emotion,"POST");
