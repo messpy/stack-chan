@@ -5,7 +5,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_radio::wifi::{self, Interface, WifiController, sta::StationConfig};
 use log::{info,warn};
 use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
-use super::{config, RESOURCES, runner};
+use super::{config, RESOURCES};
 
 async fn link(controller: &mut WifiController<'static>) {
     let mut failures=0u8;
@@ -66,16 +66,17 @@ pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, ifac
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
     );
     if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return; }
-    let (stack, task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
-    spawner.spawn(runner(task).unwrap());
+    let (stack, mut task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
+    let _ = spawner;
     // Keep controller ownership in this task instead of transferring it to a detached task.
     use embassy_futures::select::{select3,Either3};
-    let outcome=select3(link(&mut controller),observe(stack),super::control::wait()).await;
+    let outcome=select3(link(&mut controller),embassy_futures::join::join(task.run(),observe(stack)),super::control::wait()).await;
     match outcome {
         Either3::First(_) => warn!("[wifi] state=transition_requested reason=association_failed"),
         Either3::Third(super::control::Request::StartAp) => info!("[wifi] state=transition_requested target=ap"),
         _ => warn!("[wifi] state=transition_requested reason=other"),
     }
-    // Until stack runner lifecycle is unified, do not restart the radio or write flash.
-    core::future::pending::<()>().await;
+    // Scoped runner and link futures are dropped before returning.
+    // Radio shutdown and resource reuse must be verified before starting AP.
+
 }
