@@ -4,7 +4,7 @@ use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write as _;
 use log::info;
 use stackchan_super_core::network::web::{self, Route, Reject, MAX_REQUEST};
-use crate::{super_face,super_runtime};
+use crate::{face,runtime};
 use stackchan_super_core::Error;
 use super::super::config;
 
@@ -24,7 +24,7 @@ async fn reply(socket: &mut TcpSocket<'_>, status: &str, mime: &str, body: &str)
 async fn wav(socket:&mut TcpSocket<'_>){
     use stackchan_super_core::audio::capture::{PCM_BYTES,WAV_BYTES,wav_header};
     let mut chunk=[0u8;512];
-    if super_runtime::mic::copy_chunk(0,&mut chunk).is_none(){
+    if runtime::mic::copy_chunk(0,&mut chunk).is_none(){
         reply(socket,"409 Conflict","application/json","{\"error\":\"no capture\"}").await;return;
     }
     let mut head=heapless::String::<256>::new();
@@ -32,7 +32,7 @@ async fn wav(socket:&mut TcpSocket<'_>){
     if socket.write_all(head.as_bytes()).await.is_err()||socket.write_all(&wav_header()).await.is_err(){return;}
     let mut offset=0;
     while offset<PCM_BYTES{
-        let Some(n)=super_runtime::mic::copy_chunk(offset,&mut chunk) else{return;};
+        let Some(n)=runtime::mic::copy_chunk(offset,&mut chunk) else{return;};
         if n==0||socket.write_all(&chunk[..n]).await.is_err(){return;}
         offset+=n;
     }
@@ -54,30 +54,30 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
         Ok(Route::Status) => {
-            let (requested,applied)=super_face::expression_status();
+            let (requested,applied)=face::expression_status();
             let mut body=heapless::String::<512>::new();
-            let local=super_runtime::status();
-            let (head_state,head_direction)=super_runtime::head::status();
-            let (ir_state,ir_count)=super_runtime::ir::status();
-            let (mic_state,mic_levels)=super_runtime::mic::status();
+            let local=runtime::status();
+            let (head_state,head_direction)=runtime::head::status();
+            let (ir_state,ir_count)=runtime::ir::status();
+            let (mic_state,mic_levels)=runtime::mic::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
             let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false,\"mic_state\":\"{:?}\",\"mic_left_peak\":{},\"mic_right_peak\":{}}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count,mic_state,mic_levels.left_peak,mic_levels.right_peak);
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
-            super_face::request_expression(e);
+            face::request_expression(e);
             reply(socket,"202 Accepted",json,"{\"accepted\":true}").await;
         }
-        Ok(Route::StartTimer(seconds))=>action_result(socket,super_runtime::start_timer(seconds)).await,
-        Ok(Route::StopTimer)=>{super_runtime::stop_timer();action_result(socket,Ok(())).await;},
-        Ok(Route::Volume(v))=>action_result(socket,super_runtime::set_volume(v)).await,
-        Ok(Route::TestSound)=>action_result(socket,super_runtime::request_sound()).await,
-        Ok(Route::Head(d))=>action_result(socket,super_runtime::head::request(d)).await,
-        Ok(Route::IrLearn)=>action_result(socket,super_runtime::ir::learn()).await,
-        Ok(Route::IrSend)=>action_result(socket,super_runtime::ir::send()).await,
-        Ok(Route::IrClear)=>action_result(socket,super_runtime::ir::clear()).await,
-        Ok(Route::MicRecord)=>action_result(socket,super_runtime::mic::request()).await,
-        Ok(Route::MicClear)=>action_result(socket,super_runtime::mic::clear()).await,
+        Ok(Route::StartTimer(seconds))=>action_result(socket,runtime::start_timer(seconds)).await,
+        Ok(Route::StopTimer)=>{runtime::stop_timer();action_result(socket,Ok(())).await;},
+        Ok(Route::Volume(v))=>action_result(socket,runtime::set_volume(v)).await,
+        Ok(Route::TestSound)=>action_result(socket,runtime::request_sound()).await,
+        Ok(Route::Head(d))=>action_result(socket,runtime::head::request(d)).await,
+        Ok(Route::IrLearn)=>action_result(socket,runtime::ir::learn()).await,
+        Ok(Route::IrSend)=>action_result(socket,runtime::ir::send()).await,
+        Ok(Route::IrClear)=>action_result(socket,runtime::ir::clear()).await,
+        Ok(Route::MicRecord)=>action_result(socket,runtime::mic::request()).await,
+        Ok(Route::MicClear)=>action_result(socket,runtime::mic::clear()).await,
         Ok(Route::MicWav)=>wav(socket).await,
         Err(e) => {
             let (status,body)=match e {
