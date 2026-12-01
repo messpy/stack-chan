@@ -8,15 +8,21 @@ use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
 use super::{config, RESOURCES, runner};
 
 async fn link(controller: &mut WifiController<'static>) {
+    let mut failures=0u8;
     loop {
         info!("[wifi] mode=sta state=associating");
-        match controller.connect_async().await {
-            Ok(_) => {
+        match embassy_time::with_timeout(Duration::from_secs(20),controller.connect_async()).await {
+            Ok(Ok(_)) => {
+                failures=0;
                 info!("[wifi] mode=sta state=associated");
                 let _ = controller.wait_for_disconnect_async().await;
                 warn!("[wifi] mode=sta state=disconnected");
             }
-            Err(_) => warn!("[wifi] mode=sta state=retry reason=connect_failed"),
+            _ => {
+                failures+=1;
+                warn!("[wifi] mode=sta state=retry reason=connect_failed");
+                if failures>=3{return;}
+            },
         }
         Timer::after(Duration::from_millis(RETRY_MS)).await;
     }
@@ -63,5 +69,13 @@ pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, ifac
     let (stack, task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
     spawner.spawn(runner(task).unwrap());
     // Keep controller ownership in this task instead of transferring it to a detached task.
-    embassy_futures::join::join(link(&mut controller), observe(stack)).await;
+    use embassy_futures::select::{select3,Either3};
+    let outcome=select3(link(&mut controller),observe(stack),super::control::wait()).await;
+    match outcome {
+        Either3::First(_) => warn!("[wifi] state=transition_requested reason=association_failed"),
+        Either3::Third(super::control::Request::StartAp) => info!("[wifi] state=transition_requested target=ap"),
+        _ => warn!("[wifi] state=transition_requested reason=other"),
+    }
+    // Until stack runner lifecycle is unified, do not restart the radio or write flash.
+    core::future::pending::<()>().await;
 }
