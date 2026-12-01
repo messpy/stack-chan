@@ -121,7 +121,6 @@ async fn read_and_handle(socket:&mut TcpSocket<'_>, request:&mut [u8;MAX_REQUEST
     }
 }
 
-#[embassy_executor::task]
 pub async fn serve(stack:Stack<'static>) {
     if config::WEB_TOKEN.len()!=32 {
         info!("[web] state=disabled reason=no_token");
