@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -82,6 +82,14 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
         ("GET","/api/status") => Route::Status,
+        ("GET","/api/clock") => Route::ClockStatus,
+        ("POST",p) if p.starts_with("/api/clock/sync/") => {
+            let (epoch,offset)=p[16..].split_once('/').ok_or(Reject::BadRequest)?;
+            let epoch=epoch.parse::<u64>().map_err(|_|Reject::BadRequest)?;
+            let offset=offset.parse::<i16>().map_err(|_|Reject::BadRequest)?;
+            if !(1577836800..4102444800).contains(&epoch) || !(-720..=840).contains(&offset) {return Err(Reject::BadRequest);}
+            Route::ClockSync(epoch,offset)
+        }
         ("POST",p) if p.starts_with("/api/expression/") =>
             Route::Expression(expression(&p[16..]).ok_or(Reject::NotFound)?),
         ("POST","/api/timer/stop") => Route::StopTimer,
