@@ -86,6 +86,7 @@ def main():
     bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::initialize;\n')
     shutil.copy2(root / "device/main.rs", main_rs)
+    shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")
     shutil.copytree(root / "device/network", board / "src/network")
     shutil.copytree(root / "device/runtime", board / "src/runtime")
