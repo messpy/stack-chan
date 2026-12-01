@@ -53,6 +53,17 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::ClockSync(epoch,offset)) => {
+            runtime::wall_clock::sync(epoch,offset);
+            reply(socket,"200 OK",json,"{\"synced\":true,\"rtc_persisted\":false}").await;
+        }
+        Ok(Route::ClockStatus) => {
+            let mut body=heapless::String::<128>::new();
+            if let Some((epoch,offset))=runtime::wall_clock::now(){
+                let _=write!(body,"{{\"epoch\":{},\"offset_minutes\":{},\"rtc_persisted\":false}}",epoch,offset);
+            }else{let _=body.push_str("{\"epoch\":null,\"rtc_persisted\":false}");}
+            reply(socket,"200 OK",json,&body).await;
+        }
         Ok(Route::Status) => {
             let (requested,applied)=face::expression_status();
             let mut body=heapless::String::<512>::new();
