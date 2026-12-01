@@ -26,7 +26,7 @@ def main():
     tasks = board / "src/tasks/mod.rs"
     touch = board / "src/tasks/input.rs"
     m = replace_once(manifest.read_text(), '[dependencies]\n',
-                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\n')
+                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\n')
     s = main_rs.read_text()
     s = replace_once(s, "mod config;\n", "")
     start = "    let mut config_store = config::ConfigStore::new(board.flash);"
