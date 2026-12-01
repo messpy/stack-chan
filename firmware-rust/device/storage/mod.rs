@@ -11,10 +11,14 @@ pub fn open(peripheral: FLASH<'static>) -> Result<Store<flash::EspFlash>, Storag
     let (base,len)=partition::locate(&table,flash.capacity())?;
     Store::new(flash,base,len)
 }
-pub fn restore(peripheral: FLASH<'static>) -> Settings {
-    match open(peripheral).and_then(|mut store|store.load()) {
-        Ok(Some((_,settings))) => {log::info!("[storage] state=restored");settings}
-        Ok(None) => {log::info!("[storage] state=defaults reason=empty");Settings::default()}
-        Err(_) => {log::warn!("[storage] state=defaults reason=unavailable");Settings::default()}
+pub type SettingsStore = Store<flash::EspFlash>;
+pub fn restore(peripheral: FLASH<'static>) -> (Option<SettingsStore>, Settings) {
+    match open(peripheral) {
+        Ok(mut store) => match store.load() {
+            Ok(Some((_,settings))) => {log::info!("[storage] state=restored");(Some(store),settings)}
+            Ok(None) => {log::info!("[storage] state=defaults reason=empty");(Some(store),Settings::default())}
+            Err(_) => {log::warn!("[storage] state=defaults reason=read_failed");(None,Settings::default())}
+        },
+        Err(_) => {log::warn!("[storage] state=defaults reason=unavailable");(None,Settings::default())}
     }
 }
