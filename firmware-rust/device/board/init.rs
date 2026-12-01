@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::super_runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>) {
+pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -16,28 +16,28 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
         peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay);
     let touch = init_touch(bus);
     // BCLK and WS are shared; never connect two independently clocked I2S masters.
-    let (speaker,mic)=if crate::super_network::config::MIC_ENABLED {
+    let (speaker,mic)=if crate::network::config::MIC_ENABLED {
         let mic=if aw.borrow_mut().write_reg(Aw9523Reg::P0Output,0b0000_0011).is_ok(){
-            init_super_mic(bus,peripherals.I2S1,peripherals.DMA_CH0,peripherals.GPIO34,peripherals.GPIO33,peripherals.GPIO0,peripherals.GPIO14,&mut delay)
+            init_microphone(bus,peripherals.I2S1,peripherals.DMA_CH0,peripherals.GPIO34,peripherals.GPIO33,peripherals.GPIO0,peripherals.GPIO14,&mut delay)
         }else{None};
-        if mic.is_none(){crate::super_runtime::mic::unavailable();}
+        if mic.is_none(){crate::runtime::mic::unavailable();}
         (None,mic)
     }else{
         (init_speaker(bus,peripherals.I2S0,peripherals.DMA_CH0,peripherals.GPIO34,peripherals.GPIO33,peripherals.GPIO13),None)
     };
     info!("[startup] component=local-io state=done touch={} speaker={}",touch.is_some(),speaker.is_some());
-    let head = if crate::super_network::config::SERVO_ENABLED {
+    let head = if crate::network::config::SERVO_ENABLED {
         enable_servo_power(bus, &mut delay);
         let parts=init_servo_bus(peripherals.UART2,peripherals.GPIO6,peripherals.GPIO7);
         if parts.pan_present && parts.tilt_present {
             Some((parts,peripherals.CPU_CTRL,sw_int.software_interrupt1))
         } else {
-            crate::super_runtime::head::unavailable();
+            crate::runtime::head::unavailable();
             None
         }
     } else {None};
-    let ir=if crate::super_network::config::IR_TX_PIN!=0 {
-        Some(crate::super_runtime::ir::Parts(peripherals.RMT,peripherals.GPIO1,peripherals.GPIO2))
+    let ir=if crate::network::config::IR_TX_PIN!=0 {
+        Some(crate::runtime::ir::Parts(peripherals.RMT,peripherals.GPIO1,peripherals.GPIO2))
     }else{None};
     (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic)
 }
@@ -68,7 +68,7 @@ impl ScsHead {
 // fb20bf98cf73416bf15e004cd4b2237972900f7d src/M5Unified.inl.
 // See firmware-rust/device/licenses/M5Unified-LICENSE.txt.
 #[inline(never)]
-fn init_super_mic(
+fn init_microphone(
     bus:&'static I2cBusCell,
     i2s:esp_hal::peripherals::I2S1<'static>,
     dma:esp_hal::peripherals::DMA_CH0<'static>,
