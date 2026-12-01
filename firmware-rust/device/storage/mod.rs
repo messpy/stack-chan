@@ -22,3 +22,5 @@ pub fn restore(peripheral: FLASH<'static>) -> (Option<SettingsStore>, Settings) 
         Err(_) => {log::warn!("[storage] state=defaults reason=unavailable");(None,Settings::default())}
     }
 }
+
+pub mod request;
