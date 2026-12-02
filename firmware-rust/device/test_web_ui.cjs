@@ -80,11 +80,24 @@ test("camera conversion checks exact size and RGB565 colors",()=>{
 });
 test("camera starts disabled and stops on category exit",()=>{
   const {ctx,elements,tabs,calls}=browser();
-  assert.equal(elements.get("cameraStart").disabled,true);
-  vm.runInContext('authenticated=true;controls();cameraRunning=true;cameraControls()',ctx);
-  assert.equal(elements.get("cameraStop").disabled,false);
+  assert.equal(elements.get("liveStart").disabled,true);
+  vm.runInContext('authenticated=true;controls();beginMonitor();cameraRunning=true;cameraControls()',ctx);
+  assert.equal(elements.get("liveStop").disabled,false);
   tabs[0].click();
-  assert.equal(elements.get("cameraStop").disabled,true);
-  assert.equal(elements.get("cameraCanvas").hidden,true);
+  assert.equal(elements.get("liveStop").disabled,true);
+  assert.equal(elements.get("cameraPreview").hidden,true);
+  assert.equal(calls.length,0);
+});
+
+test("monitor panel follows original IDs and unsupported controls stay disabled",()=>{
+  const {ctx,elements,calls}=browser();
+  for(const id of ["monitorBegin","monitorEnd","monitorState","liveCamera","liveAudio","liveStart","liveStop","liveState","cameraPreview","pose-up","pose-left","pose-center","pose-right","pose-down","monitorLED","monitorRainbow","monitorLEDOff","monitorSpeak","photo","photoLocal","record","audio","sendImage"])assert.ok(elements.has(id),id);
+  vm.runInContext('authenticated=true;controls()',ctx);
+  elements.get("monitorBegin").click();
+  assert.equal(elements.get("monitorState").textContent,"動作確認中");
+  assert.equal(elements.get("monitorEnd").disabled,false);
+  elements.get("monitorEnd").click();
+  assert.equal(elements.get("monitorState").textContent,"停止中");
+  assert.equal(elements.get("monitorSpeak").disabled,true);
   assert.equal(calls.length,0);
 });

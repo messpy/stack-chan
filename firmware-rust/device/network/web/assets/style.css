@@ -21,4 +21,17 @@ button:focus-visible,input:focus-visible{outline:3px solid #d89339;outline-offse
 .pending{border:1px dashed #b8c8c0;background:#f9faf6}
 @media(max-width:520px){main{padding:16px 12px}.category-nav{gap:5px}.category-nav button{padding:11px 12px;font-size:14px}section{padding:16px;border-radius:15px}}
 
-#cameraCanvas{display:block;width:100%;max-width:512px;aspect-ratio:4/3;height:auto;background:#000;image-rendering:pixelated;margin:12px auto}#cameraCanvas[hidden]{display:none}
+
+/* Camera monitor layout from stackchan-super archive-web-page.js. */
+#monitor h3{font-size:16px;margin:24px 0 10px}
+#monitor .row,.row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.camera-head-panel{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+#cameraPreview{width:352px;max-width:100%;height:auto;background:#000;image-rendering:auto}
+.head-pad{display:grid;grid-template-columns:repeat(3,64px);grid-template-areas:". up ." "left center right" ". down .";gap:4px}
+.head-pad button{margin:0;min-height:52px;touch-action:none;user-select:none;-webkit-user-select:none;padding:8px}
+.head-up{grid-area:up}.head-down{grid-area:down}.head-left{grid-area:left}.head-right{grid-area:right}.head-center{grid-area:center}
+#headState{max-width:220px;min-height:2.5em}
+.live-options label{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #c6d3ca;border-radius:10px;background:#f6f8f3;cursor:pointer}
+.live-options input[type=checkbox]{width:20px;height:20px;margin:0;padding:0;accent-color:#236a5a;flex:none}
+#monitorText{width:100%;box-sizing:border-box;font:inherit}
+[hidden]{display:none!important}
