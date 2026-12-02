@@ -257,3 +257,21 @@ mod tests {
         assert_eq!(route(&[0;MAX_REQUEST+1],KEY),Err(Reject::TooLarge));
     }
 }
+
+#[cfg(test)]
+mod shared_io_tests{
+    use super::*;
+    const TOKEN:&str="0123456789abcdef0123456789abcdef";
+    #[test]fn binary_audio_chunk_is_bounded_and_authenticated(){
+        let r=b"POST /api/audio/chunk/0 HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 2\r\n\r\n\xff\xfe";
+        assert_eq!(route(r,TOKEN),Ok(Route::AudioChunk(0)));
+        assert_eq!(route(r,"ffffffffffffffffffffffffffffffff"),Err(Reject::Unauthorized));
+        assert_eq!(route(&r[..r.len()-1],TOKEN),Err(Reject::BadRequest));
+    }
+    #[test]fn reminder_and_jog_routes(){
+        use crate::apps::reminder::{Kind,Tone};
+        assert_eq!(route(b"POST /api/reminders/sound/timer/2 HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::ReminderTone(Some(Kind::Timer),Tone::High)));
+        assert_eq!(route(b"POST /api/reminders/alarm/24/0/daily HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Err(Reject::BadRequest));
+        assert_eq!(route(b"POST /api/head/jog/center HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Err(Reject::BadRequest));
+    }
+}
