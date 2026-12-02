@@ -56,6 +56,19 @@ pub fn execute(cmd:Command)->Result<(),Error>{
 fn ap_outcome(o:crate::network::control::Outcome)->Result<(),Error>{match o{crate::network::control::Outcome::Accepted=>Ok(()),crate::network::control::Outcome::Busy=>Err(Error::Busy),_=>Err(Error::Unsupported)}}
 pub fn appearance()->stackchan_super_core::power::idle::Appearance{face::appearance()}
 pub fn idle_status()->(stackchan_super_core::power::IdleStage,u32){face::idle_status()}
+pub fn wifi_status()->(crate::network::control::State,bool,bool){use crate::network::control; (control::state(),control::sta_connected(),control::ap_allowed())}
+pub struct Health{
+    pub uptime_ms:u64,pub speaker:bool,pub touch:bool,pub camera:bool,pub camera_busy:bool,
+    pub head:runtime::head::State,pub mic:runtime::mic::State,pub ir:runtime::ir::State,
+    pub sd:storage::sd::State,pub settings:bool,pub generation:u32,pub battery:Option<u8>,pub charging:bool,
+}
+pub fn health()->Health{
+    let s=status();let (battery,charging)=runtime::wall_clock::battery();
+    Health{uptime_ms:embassy_time::Instant::now().as_millis(),speaker:s.speaker,touch:s.touch,
+        camera:runtime::camera::available(),camera_busy:runtime::camera::busy(),
+        head:runtime::head::status().0,mic:runtime::mic::status().0,ir:runtime::ir::status().0,
+        sd:storage::sd::status(),settings:storage::request::available(),generation:storage::request::generation(),battery,charging}
+}
 pub fn audio_chunk(offset:usize,bytes:&[u8])->Result<(),Error>{ready()?;runtime::sound::clip_chunk(offset,bytes)}
 pub async fn capture()->Result<alloc::vec::Vec<u8>,Error>{ready()?;let ticket=runtime::camera::request()?;ticket.wait().await}
 pub fn stage_wifi(body:&str,remove:bool)->Result<(),StorageError>{storage::request::stage_wifi(body,remove)}
@@ -86,4 +99,4 @@ pub fn prompt(text:&str)->Result<Answer,Error>{
 }
 
 /// Contract discovery, not a claim that physical devices or providers are ready.
-pub const CAPABILITIES:&str=r#"{"api_version":1,"transport":"http-ap","auth_header":"X-Stackchan-Token","camera":{"capture":"/api/camera/frame","status":"/api/camera/status","format":"rgb565be","width":128,"height":96},"ai":{"prompt":"/api/ai/text","status":"/api/ai/status","generative":false},"reminders":{"list":"/api/reminders","alarm":"/api/reminders/alarm/{hour}/{minute}/{daily|once}","timer":"/api/timer/start/{seconds}","stop_ringing":"/api/reminders/stop-ringing"},"audio":{"status":"/api/audio/status","play":"/api/audio/play","max_wav_bytes":48044},"settings":{"status":"/api/wifi/stage","save":"/api/settings/save","save_wifi":"/api/settings/save/wifi"},"sd":{"filesystem":false},"lan_http":false}"#;
+pub const CAPABILITIES:&str=r#"{"api_version":1,"transport":"http-ap","auth_header":"X-Stackchan-Token","camera":{"capture":"/api/camera/frame","status":"/api/camera/status","format":"rgb565be","width":128,"height":96},"ai":{"prompt":"/api/ai/text","status":"/api/ai/status","generative":false},"reminders":{"list":"/api/reminders","alarm":"/api/reminders/alarm/{hour}/{minute}/{daily|once}","timer":"/api/timer/start/{seconds}","stop_ringing":"/api/reminders/stop-ringing"},"audio":{"status":"/api/audio/status","play":"/api/audio/play","max_wav_bytes":48044},"settings":{"status":"/api/wifi/stage","save":"/api/settings/save","save_wifi":"/api/settings/save/wifi"},"sd":{"filesystem":false},"lan_http":false,"display":{"status":"/api/v1/display/status","config":"/api/v1/display/config/{drowsy_seconds}/{sleep_seconds}/{show|hide}","wake":"/api/v1/system/wake","physical_sleep":false},"wifi":{"status":"/api/v1/wifi/status","ap_start":"/api/v1/wifi/ap/start","ap_stop":"/api/v1/wifi/ap/stop"},"health":"/api/v1/system/health"}"#;
