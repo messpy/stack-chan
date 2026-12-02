@@ -7,8 +7,8 @@ pub enum Action{TimerPreset(u16),TimerAdjust(i16),TimerStart,TimerCancel,AlarmHo
 pub struct Draft{pub seconds:u16,pub hour:u8,pub minute:u8,pub daily:bool}
 impl Draft{pub const fn new()->Self{Self{seconds:180,hour:7,minute:0,daily:true}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct View{pub clock_parts:crate::system::rtc::Parts,pub clock_field:u8,pub clock_result:u8,pub rtc_state:u8,pub ir_state:u8,pub ir_count:usize,pub head_state:u8,pub draft:Draft,pub phase:Phase,pub remaining:u32,pub alarm:AlarmPhase,pub armed_hour:u8,pub armed_minute:u8,pub armed_daily:bool,pub selected:Option<Row>,pub count:u8,pub sounds:Sounds,pub appearance:crate::power::idle::Appearance,pub storage_state:u8,pub clock_ready:bool,pub volume:u8,pub speaker:bool}
-impl Default for View{fn default()->Self{Self{clock_parts:crate::system::rtc::Parts::initial(),clock_field:0,clock_result:0,rtc_state:0,ir_state:0,ir_count:0,head_state:0,draft:Draft::new(),phase:Phase::Idle,remaining:0,alarm:AlarmPhase::Idle,armed_hour:7,armed_minute:0,armed_daily:true,selected:None,count:0,sounds:Sounds::new(),appearance:crate::power::idle::Appearance::defaults(),storage_state:0,clock_ready:false,volume:30,speaker:false}}}
+pub struct View{pub clock_parts:crate::system::rtc::Parts,pub clock_field:u8,pub clock_result:u8,pub rtc_state:u8,pub ir_state:u8,pub ir_count:usize,pub head_state:u8,pub draft:Draft,pub phase:Phase,pub remaining:u32,pub alarm:AlarmPhase,pub armed_hour:u8,pub armed_minute:u8,pub armed_daily:bool,pub selected:Option<Row>,pub count:u8,pub sounds:Sounds,pub appearance:crate::power::idle::Appearance,pub storage_state:u8,pub clock_ready:bool,pub ring_clock:Option<(u8,u8)>,pub volume:u8,pub speaker:bool}
+impl Default for View{fn default()->Self{Self{clock_parts:crate::system::rtc::Parts::initial(),clock_field:0,clock_result:0,rtc_state:0,ir_state:0,ir_count:0,head_state:0,draft:Draft::new(),phase:Phase::Idle,remaining:0,alarm:AlarmPhase::Idle,armed_hour:7,armed_minute:0,armed_daily:true,selected:None,count:0,sounds:Sounds::new(),appearance:crate::power::idle::Appearance::defaults(),storage_state:0,clock_ready:false,ring_clock:None,volume:30,speaker:false}}}
 pub fn is_local(s:Screen)->bool{matches!(s,Screen::Timer|Screen::Alarm|Screen::Reservations|Screen::Settings|Screen::Volume|Screen::Appearance|Screen::Ir|Screen::Head|Screen::ClockSetup|Screen::Ringing|Screen::Appearance)}
 #[derive(Clone,Copy)]
 struct Button{x:u16,y:u16,w:u16,h:u16,label:&'static str,action:MenuAction}
@@ -50,7 +50,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     let dark=matches!(s,Screen::Settings|Screen::Volume|Screen::Appearance);
     let bar=if dark{40}else{44};
     if y<bar{
-        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Appearance=>"画面・スリープ",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",Screen::Ringing=>"アラーム",_=>"音量"};
+        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Appearance=>"画面・スリープ",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",Screen::Ringing=>if v.alarm==AlarmPhase::Ringing{"アラーム"}else{"タイマー終了"},_=>"音量"};
         return Some(if (s!=Screen::Ringing&&icons::pixel(Icon::Back,i32::from(x)-22,i32::from(y)-22)==Some(true))||font::pixel(title,x,y,48,14,12){TEXT}else{SURFACE});
     }
     for &b in buttons(s){
@@ -80,7 +80,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
         note="時間を選んで開始";
     }else if s==Screen::Alarm{
         clock=digits(u32::from(v.draft.hour),u32::from(v.draft.minute));
-        note=if !v.clock_ready{"時刻未同期"}else if v.alarm==AlarmPhase::Ringing{"時間です"}else{"時刻を選んで登録"};
+        note=if !v.clock_ready{"時刻未同期"}else if v.alarm==AlarmPhase::Ringing{"鳴動中"}else{"時刻を選んで登録"};
     }
     if matches!(s,Screen::Timer|Screen::Alarm){
         if s==Screen::Alarm&&centered(core::str::from_utf8(&clock).unwrap_or("--:--"),x,y,160,48,24){return Some(0);}
@@ -91,7 +91,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
         let count=[b'0'+v.count.min(9),b'/',b'0'+CAPACITY as u8];
         if centered(core::str::from_utf8(&count).unwrap_or(""),x,y,160,52,12){return Some(0);}
         if let Some(row)=v.selected{
-            let label=if row.ringing{"時間です"}else if row.kind==Kind::Timer{"タイマー 残り"}else if row.daily{"アラーム 毎日"}else{"アラーム 1回"};
+            let label=if row.ringing{"鳴動中"}else if row.kind==Kind::Timer{"タイマー 残り"}else if row.daily{"アラーム 毎日"}else{"アラーム 1回"};
             let a=digits(u32::from(row.hour),u32::from(row.minute));
             let t=timer_digits(row.remaining);
             let value=if row.kind==Kind::Timer{core::str::from_utf8(&t).unwrap_or("")}else{core::str::from_utf8(&a).unwrap_or("")};
@@ -99,8 +99,17 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
         }else if centered("予約なし・前へ次へで選択",x,y,160,78,12){return Some(0);}
     }
     if s==Screen::Ringing{
-        let note=if v.phase==Phase::Ringing&&v.alarm==AlarmPhase::Ringing{"アラーム・タイマー終了"}else if v.phase==Phase::Ringing{"タイマー終了"}else{"アラーム"};
-        return Some(if centered(note,x,y,160,70,12){0}else{0xfff4e6});
+        let alarm=v.alarm==AlarmPhase::Ringing;
+        let timer=v.phase==Phase::Ringing;
+        let time=if alarm{Some((v.armed_hour,v.armed_minute))}else{v.ring_clock};
+        let clock=time.map_or(*b"--:--",|(h,m)|digits(u32::from(h),u32::from(m)));
+        let clock=core::str::from_utf8(&clock).unwrap_or("--:--");
+        let alarm_name=match v.sounds.alarm{Tone::Standard=>"アラーム: 内蔵 標準",Tone::Low=>"アラーム: 内蔵 低音",Tone::High=>"アラーム: 内蔵 高音"};
+        let timer_name=match v.sounds.timer{Tone::Standard=>"タイマー: 内蔵 標準",Tone::Low=>"タイマー: 内蔵 低音",Tone::High=>"タイマー: 内蔵 高音"};
+        let text=centered(clock,x,y,160,46,24)
+            || (alarm&&centered(alarm_name,x,y,160,82,12))
+            || (timer&&centered(timer_name,x,y,160,if alarm{101}else{82},12));
+        return Some(if text{0}else{0xfff4e6});
     }
     if s==Screen::ClockSetup{
         let bytes=v.clock_parts.bytes();
@@ -141,3 +150,16 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
  assert_eq!(hit(Screen::Alarm,10,160),Some(Local(AlarmArm)));
  assert_eq!(pixel(Screen::Timer,0,100,View::default()),Some(TEXT));
 }}
+
+#[cfg(test)]mod ringing_display_tests{
+    use super::*;
+    #[test]fn alarm_uses_scheduled_time_timer_uses_clock(){
+        let mut v=View::default();v.alarm=AlarmPhase::Ringing;v.armed_hour=7;v.armed_minute=30;v.ring_clock=Some((8,15));
+        let a=v;
+        v.ring_clock=Some((9,20));
+        for y in 44..76{for x in 0..320{assert_eq!(pixel(Screen::Ringing,x,y,a),pixel(Screen::Ringing,x,y,v));}}
+        v.alarm=AlarmPhase::Idle;v.phase=Phase::Ringing;let mut other=v;other.ring_clock=Some((8,15));
+        assert!((44..76).any(|y|(0..320).any(|x|pixel(Screen::Ringing,x,y,v)!=pixel(Screen::Ringing,x,y,other))));
+        assert_eq!(hit(Screen::Ringing,160,180),Some(Local(StopRinging)));
+    }
+}
