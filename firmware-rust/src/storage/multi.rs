@@ -2,7 +2,9 @@
 use super::{crc32, FlashIo, StorageError, WifiProfile};
 use crate::network::profiles::{Profiles, MAX_PROFILES};
 
-pub const LEN: usize = 500;
+pub const LEGACY_LEN:usize=500;
+pub const LEN: usize = 512;
+use crate::apps::reminder::{Sounds,Tone};
 // Bounded value snapshot; all fields are Copy. No heap or hardware ownership.
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -10,17 +12,18 @@ pub struct Settings {
     pub volume: u8,
     pub brightness: u8,
     pub generation: u32,
+    pub sounds:Sounds,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0 }
+        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new() }
     }
 }
 impl Settings {
     pub fn encode(&self) -> Result<[u8; LEN], StorageError> {
         if self.volume > 100 || self.brightness > 100 { return Err(StorageError::Invalid); }
         let mut b = [0; LEN];
-        b[..4].copy_from_slice(b"SCS2");
+        b[..4].copy_from_slice(b"SCS3");
         b[4..8].copy_from_slice(&self.generation.to_le_bytes());
         b[8] = self.volume;
         b[9] = self.brightness;
@@ -32,14 +35,19 @@ impl Settings {
             b[o+2..o+34].copy_from_slice(&p.ssid);
             b[o+34..o+97].copy_from_slice(&p.password);
         }
-        let crc = crc32(&b[..496]);
-        b[496..].copy_from_slice(&crc.to_le_bytes());
+        b[496]=self.sounds.timer as u8;
+        b[497]=self.sounds.alarm as u8;
+        let crc = crc32(&b[..508]);
+        b[508..].copy_from_slice(&crc.to_le_bytes());
         Ok(b)
     }
     pub fn decode(b: &[u8; LEN]) -> Result<Self, StorageError> {
-        if &b[..4] != b"SCS2" || crc32(&b[..496]) != u32::from_le_bytes(b[496..].try_into().map_err(|_|StorageError::Invalid)?)
-            || b[8]>100 || b[9]>100 || usize::from(b[10])>MAX_PROFILES { return Err(StorageError::Invalid); }
+        let legacy=&b[..4]==b"SCS2";
+        let valid=if legacy{crc32(&b[..496])==u32::from_le_bytes(b[496..500].try_into().map_err(|_|StorageError::Invalid)?)}
+            else{&b[..4]==b"SCS3"&&crc32(&b[..508])==u32::from_le_bytes(b[508..512].try_into().map_err(|_|StorageError::Invalid)?)};
+        if !valid||b[8]>100||b[9]>100||usize::from(b[10])>MAX_PROFILES{return Err(StorageError::Invalid);}
         let mut s = Self { volume:b[8], brightness:b[9], generation:u32::from_le_bytes(b[4..8].try_into().map_err(|_|StorageError::Invalid)?), ..Self::default() };
+        if !legacy{s.sounds=Sounds{timer:Tone::from_u8(b[496]).ok_or(StorageError::Invalid)?,alarm:Tone::from_u8(b[497]).ok_or(StorageError::Invalid)?};}
         for i in 0..usize::from(b[10]) {
             let o=11+i*97;
             let p=WifiProfile { ssid_len:b[o], password_len:b[o+1],
@@ -169,6 +177,13 @@ mod tests {
         assert_eq!(original.volume,50);
         assert_eq!(original.profiles.iter().count(),1);
         assert_eq!(staged.profiles.iter().count(),0);
+    }
+    #[test] fn legacy_migration_and_tones(){
+        let mut s=Settings::default();s.sounds.select(None,Tone::High);
+        let b=s.encode().unwrap();assert_eq!(Settings::decode(&b).unwrap().sounds,s.sounds);
+        let mut old=[0xff;LEN];old[..496].copy_from_slice(&b[..496]);old[..4].copy_from_slice(b"SCS2");
+        let crc=crc32(&old[..496]);old[496..500].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(Settings::decode(&old).unwrap().sounds,Sounds::new());
     }
     #[test] fn empty_and_full(){
         let mut s=Settings::default();
