@@ -3,6 +3,8 @@ use super::{crc32, FlashIo, StorageError, WifiProfile};
 use crate::network::profiles::{Profiles, MAX_PROFILES};
 
 pub const LEN: usize = 500;
+// Bounded value snapshot; all fields are Copy. No heap or hardware ownership.
+#[derive(Clone, Copy)]
 pub struct Settings {
     pub profiles: Profiles,
     pub volume: u8,
@@ -99,6 +101,16 @@ impl<F:FlashIo> Store<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn settings_snapshot_is_independent(){
+        let mut original=Settings::default();
+        crate::network::profiles::apply_web_change(&mut original.profiles,"lab\npassword123",false).unwrap();
+        let mut staged=original;
+        staged.volume=80;
+        crate::network::profiles::apply_web_change(&mut staged.profiles,"lab",true).unwrap();
+        assert_eq!(original.volume,50);
+        assert_eq!(original.profiles.iter().count(),1);
+        assert_eq!(staged.profiles.iter().count(),0);
+    }
     #[test] fn empty_and_full(){
         let mut s=Settings::default();
         assert_eq!(Settings::decode(&s.encode().unwrap()).unwrap().profiles.iter().count(),0);
