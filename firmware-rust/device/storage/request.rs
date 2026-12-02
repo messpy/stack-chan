@@ -4,8 +4,8 @@ use critical_section::Mutex;
 use stackchan_super_core::storage::{multi::Settings, StorageError};
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub enum Status { Idle, Pending, Saving, Saved, Failed }
-struct Mailbox { pending:Option<Settings>, current:Option<Settings>, status:Status, commit:bool }
-static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,current:None,status:Status::Idle,commit:false}));
+struct Mailbox { pending:Option<Settings>, current:Option<Settings>, status:Status, commit:bool,ready_at:u64 }
+static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,current:None,status:Status::Idle,commit:false,ready_at:0}));
 pub fn initialize(settings: Settings) {
     critical_section::with(|cs| MAILBOX.borrow(cs).borrow_mut().current = Some(settings));
 }
@@ -38,7 +38,7 @@ pub fn request_commit(allow_wifi:bool)->Result<(),StorageError>{
         let mut s=m.pending.or(m.current).ok_or(StorageError::Unavailable)?;
         s.volume=volume;s.sounds=sounds;s.alarms=alarms;
         s.encode()?;
-        m.pending=Some(s);m.commit=true;m.status=Status::Saving;Ok(())
+        m.pending=Some(s);m.commit=true;m.ready_at=embassy_time::Instant::now().as_millis().saturating_add(800);m.status=Status::Saving;Ok(())
     })
 }
 /// Discard a staged change without modifying the current settings or flash.
@@ -52,6 +52,8 @@ pub fn cancel()->Result<(),StorageError>{
 pub fn available()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.is_some())}
 pub fn status()->Status{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().status)}
 pub fn commit_requested()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().commit)}
+pub fn commit_ready()->bool{let now=embassy_time::Instant::now().as_millis();critical_section::with(|cs|{let m=MAILBOX.borrow(cs).borrow();m.commit&&now>=m.ready_at})}
+pub(crate) fn disable(){critical_section::with(|cs|{let mut m=MAILBOX.borrow(cs).borrow_mut();m.current=None;m.pending=None;m.commit=false;m.status=Status::Failed;});}
 pub(crate) fn fail(){critical_section::with(|cs|{let mut m=MAILBOX.borrow(cs).borrow_mut();m.pending=None;m.commit=false;m.status=Status::Failed;});}
 /// Network owner only, after checked terminal shutdown or before radio init.
 pub(crate) fn save_after_shutdown(store:&mut Option<super::SettingsStore>)->Result<(),StorageError>{
