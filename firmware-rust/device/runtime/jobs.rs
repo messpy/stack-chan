@@ -88,6 +88,8 @@ pub async fn run(){
         if let Some((id,work))=next{
             let result=match work{Work::Camera=>api::capture().await.map(Output::Camera),Work::Prompt(p)=>api::prompt(&p).map(Output::Prompt)};
             let time=now();
+            use stackchan_super_core::system::events::{Kind,Outcome};
+            api::event(Kind::Job,if result.is_ok(){Outcome::Completed}else{Outcome::Failed},Some(id));
             critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if let Some(e)=s.entry.as_mut().filter(|e|e.id==id){
                 match result{Ok(output)=>{e.output=Some(output);e.phase=Phase::Completed;},Err(error)=>{e.error=Some(error);e.phase=Phase::Failed;}}
                 e.finished=time;
