@@ -18,21 +18,21 @@ pub(crate) fn publish(state:State,allowed:bool){
 }
 pub fn ap_allowed()->bool{critical_section::with(|cs|CONTROL.borrow(cs).get().allowed)}
 pub fn state()->State{critical_section::with(|cs|CONTROL.borrow(cs).get().state)}
-pub fn toggle_ap()->Outcome{
+pub fn toggle_ap()->Outcome{set_ap(state()!=State::Ap)}
+/// Desired-state operation: repeated start/stop never reverses the request.
+pub fn set_ap(enabled:bool)->Outcome{
     if crate::storage::request::commit_requested(){return Outcome::Busy;}
     critical_section::with(|cs|{
-        let cell=CONTROL.borrow(cs);
-        let mut control=cell.get();
-        if control.pending.is_some()||control.state==State::Switching{return Outcome::Busy;}
-        if !control.allowed{return Outcome::Unavailable;}
-        control.pending=match control.state{
-            State::OfflineReady|State::Station=>Some(Request::StartAp),
-            State::Ap=>Some(Request::StopAp),
+        let cell=CONTROL.borrow(cs);let mut c=cell.get();
+        if c.pending.is_some()||c.state==State::Switching{return Outcome::Busy;}
+        if enabled&&c.state==State::Ap||!enabled&&matches!(c.state,State::OfflineReady|State::Station|State::Stopped){return Outcome::Accepted;}
+        if !c.allowed{return Outcome::Unavailable;}
+        c.pending=match (enabled,c.state){
+            (true,State::OfflineReady|State::Station)=>Some(Request::StartAp),
+            (false,State::Ap)=>Some(Request::StopAp),
             _=>return Outcome::Unavailable,
         };
-        control.state=State::Switching;
-        cell.set(control);
-        Outcome::Accepted
+        c.state=State::Switching;cell.set(c);Outcome::Accepted
     })
 }
 pub(crate) fn take()->Option<Request>{
