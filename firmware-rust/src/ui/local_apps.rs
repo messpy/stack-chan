@@ -23,7 +23,7 @@ const ALARM:&[Button]=&[
  b(10,80,68,34,"時 -",Local(AlarmHour(-1))),b(87,80,68,34,"時 +",Local(AlarmHour(1))),b(165,80,68,34,"分 -",Local(AlarmMinute(-1))),b(242,80,68,34,"分 +",Local(AlarmMinute(1))),
  b(10,120,300,34,"繰り返し",Local(AlarmRepeat)),b(10,160,145,34,"登録",Local(AlarmArm)),b(165,160,145,34,"予約一覧",Navigate(Screen::Reservations))];
 const LIST:&[Button]=&[b(10,116,300,38,"この予約を解除",Local(ReservationCancel)),b(10,160,92,36,"前へ",Local(ReservationPrev)),b(114,160,92,36,"次へ",Local(ReservationNext)),b(218,160,92,36,"設定",Navigate(Screen::Alarm))];
-const SETTINGS:&[Button]=&[b(0,40,320,44,"Wi-Fi設定",Navigate(Screen::Wifi)),b(0,84,320,44,"音量",Navigate(Screen::Volume)),b(0,128,320,44,"設定を保存",Local(SaveSettings))];
+const SETTINGS:&[Button]=&[b(0,40,320,44,"Wi-Fi設定",Navigate(Screen::Wifi)),b(0,84,320,44,"音量",Navigate(Screen::Volume)),b(0,128,320,44,"保存して再起動",Local(SaveSettings))];
 const IR:&[Button]=&[b(8,170,304,30,"試送信",Local(IrSend)),b(8,206,304,30,"スマホで設定",Navigate(Screen::Wifi))];
 const HEAD:&[Button]=&[b(112,65,96,40,"上",Local(Head(crate::motion::Direction::Up))),b(8,113,96,40,"左",Local(Head(crate::motion::Direction::Left))),b(112,113,96,40,"中央",Local(Head(crate::motion::Direction::Center))),b(216,113,96,40,"右",Local(Head(crate::motion::Direction::Right))),b(112,161,96,40,"下",Local(Head(crate::motion::Direction::Down)))];
 const CLOCK:&[Button]=&[b(8,114,92,38,"-",Local(ClockAdjust(-1))),b(114,114,92,38,"項目を切替",Local(ClockNext)),b(220,114,92,38,"+",Local(ClockAdjust(1))),b(8,164,304,42,"この日時を保存",Local(ClockSave))];
@@ -59,7 +59,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
             Local(AlarmRepeat)=>(if v.draft.daily{"繰り返し: 毎日"}else{"繰り返し: 1回"},true),
             Local(AlarmArm)=>(if usize::from(v.count)>=CAPACITY{"予約上限"}else{"登録"},v.clock_ready&&usize::from(v.count)<CAPACITY),
             Local(ReservationCancel)=>(b.label,v.selected.is_some()),
-            Local(SaveSettings)=>(match v.storage_state{0=>"保存領域なし",3=>"保存中",4=>"設定保存済み",5=>"保存失敗・再試行",_=>"設定を保存"},matches!(v.storage_state,1|4|5)),
+            Local(SaveSettings)=>(match v.storage_state{0=>"保存領域なし",3=>"保存中",4=>"設定保存済み",5=>"保存失敗・再試行",_=>"保存して再起動"},matches!(v.storage_state,1|4|5)),
             _=>(b.label,true),
         };
         let bg=if !enabled{0x60666c}else if s==Screen::Ringing{0xc12d3c}else if s==Screen::Alarm||s==Screen::Reservations{0x236a5a}else{SURFACE};
