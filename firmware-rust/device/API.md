@@ -151,3 +151,35 @@ or images. Accepted commands do not imply hardware completion.
 This is a partial implementation of the proposed API architecture. LAN/STA
 HTTP, USB/BLE/MCP, full streaming DMA, automation rules, generic resource
 arbitration, watchdog recovery and detailed CPU/RAM metrics are pending.
+
+## Rust AP host MCP bridge (experimental)
+
+On kmac, connect to the device's dedicated AP and run
+`python3 firmware-rust/device/rust-mcp-bridge.py check`.
+This uses the existing private mode-0600 AP configuration, never prints its
+token and does not touch USB. For opt-in local MCP service, set a separate
+random alphanumeric `STACKCHAN_MCP_TOKEN` (at least 32 characters) in the
+host environment and run the script with `serve`. It binds only
+127.0.0.1:8090, accepts JSON-RPC POST /mcp with Authorization: Bearer <local token>,
+rejects browser Origin requests, and does not replace or restart legacy Hub.
+Configure the client with this token. Existing skill authentication and actual
+end-to-end compatibility are not verified. Stop any old Hub before binding
+the same port; never expose the bridge externally.
+
+Six bounded tools: clock_now, reminder_list, timer_create, alarm_create,
+reminder_cancel, alarm_stop. They use the native AP API, verify registration
+by listing IDs, and avoid duplicate alarms with identical time/repeat.
+Rust supports the next occurrence only, RAM reservations, built-in tones,
+and no stored title or per-alarm filename. No automatic retry after an
+ambiguous POST error. No SD playback tool is advertised.
+
+## Long WAV groundwork
+
+The no_std FAT32 reader supports bounded read-only sector access, UTF-16
+long filenames, short names, and fragmented files. The canonical WAV
+header parser accepts long 24 kHz mono PCM16 data without allocating the
+whole file; the one-second HTTP upload limit remains unchanged. The PCM
+staging ring handles backpressure, wrap, EOF padding and counts producer
+starvation, NOT hardware DMA underruns. The runtime LCD/SD SPI pin mux
+adapter, continuous I2S DMA consumer, per-alarm file selection and
+persistence still need implementation. No full-length song playback claim.
