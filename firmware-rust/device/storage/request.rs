@@ -4,8 +4,23 @@ use critical_section::Mutex;
 use stackchan_super_core::storage::{multi::Settings, StorageError};
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub enum Status { Idle, Pending, Saving, Saved, Failed }
-struct Mailbox { pending:Option<Settings>, status:Status }
-static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,status:Status::Idle}));
+struct Mailbox { pending:Option<Settings>, current:Option<Settings>, status:Status }
+static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,current:None,status:Status::Idle}));
+pub fn initialize(settings: Settings) {
+    critical_section::with(|cs| MAILBOX.borrow(cs).borrow_mut().current = Some(settings));
+}
+pub fn stage_wifi(body: &str, remove: bool) -> Result<(), StorageError> {
+    critical_section::with(|cs| {
+        let mut m = MAILBOX.borrow(cs).borrow_mut();
+        if matches!(m.status, Status::Pending | Status::Saving) { return Err(StorageError::Exhausted); }
+        let mut settings = m.current.ok_or(StorageError::Unavailable)?;
+        stackchan_super_core::network::profiles::apply_web_change(&mut settings.profiles, body, remove)?;
+        settings.encode()?;
+        m.pending = Some(settings);
+        m.status = Status::Pending;
+        Ok(())
+    })
+}
 pub fn submit(settings:Settings)->Result<(),StorageError>{
     settings.encode()?;
     critical_section::with(|cs|{
@@ -23,6 +38,10 @@ pub(crate) fn save_after_shutdown(store:&mut Option<super::SettingsStore>)->Resu
         m.status=Status::Saving;Ok(s)
     })?;
     let result=match store.as_mut(){Some(s)=>s.save(settings),None=>Err(StorageError::Unavailable)};
-    critical_section::with(|cs|MAILBOX.borrow(cs).borrow_mut().status=if result.is_ok(){Status::Saved}else{Status::Failed});
+    critical_section::with(|cs| {
+        let mut m = MAILBOX.borrow(cs).borrow_mut();
+        if result.is_ok() { m.current = Some(settings); m.status = Status::Saved; }
+        else { m.status = Status::Failed; }
+    });
     result
 }
