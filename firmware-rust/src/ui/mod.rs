@@ -53,3 +53,5 @@ pub mod icons;
 pub mod status;
 
 pub mod drawer;
+
+pub mod local_apps;

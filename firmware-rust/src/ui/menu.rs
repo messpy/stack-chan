@@ -2,10 +2,10 @@
 //! chat-status-bar.ts, drawer.ts, mini-app-launcher.ts, theme.ts.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
-pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4,FaceChoice=5,EmotionChoice=6}
-impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,5=>Self::FaceChoice,6=>Self::EmotionChoice,_=>Self::Face}}}
+pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4,FaceChoice=5,EmotionChoice=6,Alarm=7,Reservations=8,Settings=9,Volume=10}
+impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,5=>Self::FaceChoice,6=>Self::EmotionChoice,7=>Self::Alarm,8=>Self::Reservations,9=>Self::Settings,10=>Self::Volume,_=>Self::Face}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum MenuAction{Navigate(Screen),Wifi,Qr,Timer,Sound,Expression(crate::face::Emotion)}
+pub enum MenuAction{Navigate(Screen),Wifi,Qr,Timer,Sound,Expression(crate::face::Emotion),Local(super::local_apps::Action)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum WifiState{Ap,Station,Ready,Busy,Unavailable}
 pub const BAR:u16=44;
@@ -28,9 +28,9 @@ pub fn hit_scrolled(screen:Screen,x:u16,y:u16,scroll:u16)->Option<MenuAction>{
     match screen{
         Face=>if y<BAR&&x>=MENU_X{Some(Navigate(Drawer))}else if y<BAR&&x>=APPS_X{Some(Navigate(Launcher))}else{None},
         Drawer|FaceChoice|EmotionChoice=>if x<DRAWER_X||y<DRAWER_TOP{Some(Navigate(Face))}else{super::drawer::hit(screen,y-DRAWER_TOP+scroll)},
-        Launcher=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(Navigate(Wifi)),1=>Some(Navigate(Timer)),_=>None}}else{None},
+        Launcher=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(Navigate(Wifi)),1=>Some(Navigate(Timer)),2=>Some(Navigate(Alarm)),3=>Some(Navigate(Settings)),_=>None}}else{None},
         Wifi=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(MenuAction::Wifi),1=>Some(Qr),_=>None}}else{None},
-        Timer=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if (BAR+8..BAR+8+ROW).contains(&y){Some(MenuAction::Timer)}else{None},
+        Timer|Alarm|Reservations|Settings|Volume=>super::local_apps::hit(screen,x,y),
     }
 }
 // Only a stationary completed touch activates an action, as in ActionButton.
@@ -57,10 +57,11 @@ fn wifi_label(wifi:WifiState)->&'static str{match wifi{
 }}
 /// None means retain the face pixel beneath the chrome.
 pub fn pixel(screen:Screen,x:u16,y:u16,wifi:WifiState)->Option<u16>{pixel_with_status(screen,x,y,wifi,Status::default())}
-pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)->Option<u16>{pixel_view(screen,x,y,wifi,status,0,crate::face::Emotion::Neutral,false)}
-pub fn pixel_view(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status,scroll:u16,emotion:crate::face::Emotion,speaker:bool)->Option<u16>{
+pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)->Option<u16>{pixel_view(screen,x,y,wifi,status,0,crate::face::Emotion::Neutral,false,super::local_apps::View::default())}
+pub fn pixel_view(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status,scroll:u16,emotion:crate::face::Emotion,speaker:bool,local:super::local_apps::View)->Option<u16>{
     use Screen::*;
     if x>=320||y>=240{return None;}
+    if let Some(color)=super::local_apps::pixel(screen,x,y,local){return Some(rgb565(color));}
     let drawer=super::drawer::is_drawer(screen);
     if screen==Face || (drawer&&(x<DRAWER_X||y<DRAWER_TOP)){
         if y<BAR{
@@ -78,9 +79,9 @@ pub fn pixel_view(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status,scroll:
     let row=(y-top)/ROW;
     let entry=match screen{
         Drawer|FaceChoice|EmotionChoice=>None,
-        Launcher=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("タイマー",Icon::Clock)),_=>None},
+        Launcher=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("タイマー",Icon::Clock)),2=>Some(("アラーム",Icon::Clock)),3=>Some(("設定",Icon::Apps)),_=>None},
         Wifi=>match row{0=>Some((wifi_label(wifi),Icon::Wifi)),1=>Some((if wifi==WifiState::Ap{"QRコード"}else{"APのみ"},Icon::Apps)),_=>None},
-        Timer=>if row==0{Some(("開始・停止",Icon::Clock))}else{None},
+        Timer|Alarm|Reservations|Settings|Volume=>None,
         Face=>None,
     };
     let color=if let Some((label,icon))=entry{

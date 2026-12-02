@@ -22,12 +22,12 @@ pub fn scroll_drawer(screen:Screen,delta:i32){
 pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool)->bool{
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
-                let value=menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker).unwrap_or_else(||{
+                let value=menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker,local).unwrap_or_else(||{
                     if stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16){0xffff}else{0}
                 });
                 let i=(row*320+x)*2;
@@ -167,19 +167,21 @@ pub async fn render(display: &'static mut DisplayTy) {
         let status=current_status();
         let scroll=drawer_scroll();
         let speaker=crate::runtime::status().speaker;
+        let local=if stackchan_super_core::ui::local_apps::is_local(screen){crate::runtime::local_view()}else{stackchan_super_core::ui::local_apps::View::default()};
         let view_emotion=if stackchan_super_core::ui::drawer::is_drawer(screen){Some(pose.emotion)}else{None};
         // First face transfer remains measured by the existing boot path.
         if frames>0 {
-            if menu_drawn!=Some((screen,wifi,status,scroll,speaker,view_emotion)){
+            let key=(screen,wifi,status,scroll,speaker,view_emotion,local);
+            if menu_drawn!=Some(key){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker).await{
+                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;
                     continue;
                 }
-                menu_drawn=Some((screen,wifi,status));
+                menu_drawn=Some(key);
                 SCREEN_VISIBLE.store(screen as u8,Ordering::Relaxed);
                 previous=None;
             }

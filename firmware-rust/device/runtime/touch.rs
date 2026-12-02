@@ -22,6 +22,8 @@ pub async fn input(mut touch:TouchTy){
                         if !qr&&screen.is_some_and(stackchan_super_core::ui::drawer::is_drawer)&&start.0>=160&&start.1>=14{
                             if start.1.abs_diff(end.1)>=8{face::scroll_drawer(screen.unwrap(),i32::from(start.1)-i32::from(end.1));}
                         }
+                        if !qr&&screen==Some(Screen::Volume)&& (98..150).contains(&start.1){if let Some(MenuAction::Local(action))=stackchan_super_core::ui::local_apps::volume_hit(end.0){super::local_action(action);}}
+                        Timer::after(Duration::from_millis(33)).await;
                         continue;
                     }
                     let TouchEnd::Tap(x,y)=event else{continue;};
@@ -32,6 +34,7 @@ pub async fn input(mut touch:TouchTy){
                             Some(MenuAction::Wifi)=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);},
                             Some(MenuAction::Qr)=>{if face::toggle_qr(){face::navigate(Screen::Face);}},
                             Some(MenuAction::Timer)=>super::toggle_timer(),
+                            Some(MenuAction::Local(action))=>super::local_action(action),
                             Some(MenuAction::Sound)=>{if super::request_sound().is_ok(){face::navigate(Screen::Face);}},
                             Some(MenuAction::Expression(e))=>{face::request_expression(e);face::navigate(Screen::Drawer);},
                             None=>{},

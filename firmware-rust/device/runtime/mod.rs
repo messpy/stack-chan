@@ -13,9 +13,9 @@ use stackchan_super_core::{Error,apps::timer::controller::{Controller,Phase}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SoundState{Unavailable,Idle,Queued,Playing,Done,Failed}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Sound{Test,Alarm}
-struct State{timer:Controller,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
-static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{timer:Controller::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
+enum Sound{Test,Alarm,WallAlarm}
+struct State{timer:Controller,alarm:stackchan_super_core::apps::alarm::Alarm,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
+static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{timer:Controller::new(),alarm:stackchan_super_core::apps::alarm::Alarm::new(),draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
 fn now()->u64{Instant::now().as_millis()}
 pub fn init(speaker:bool,touch:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=speaker;s.touch=touch;s.sound=if speaker{SoundState::Idle}else{SoundState::Unavailable};});}
 pub fn start_timer(seconds:u32)->Result<(),Error>{critical_section::with(|cs|STATE.borrow(cs).borrow_mut().timer.start(now(),seconds))}
@@ -33,14 +33,49 @@ pub fn request_sound()->Result<(),Error>{critical_section::with(|cs|{
 })}
 fn take_sound()->Option<(Sound,u8)>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let request=s.pending.take()?;s.sound=SoundState::Playing;Some((request,s.volume))})}
 fn sound_done(ok:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.sound=if ok{SoundState::Done}else{SoundState::Failed};});}
+fn epoch_ms()->Option<i64>{
+    let (epoch,_)=wall_clock::now()?;
+    i64::try_from(epoch).ok()?.checked_mul(1000)
+}
+pub fn local_view()->stackchan_super_core::ui::local_apps::View{
+    use stackchan_super_core::ui::local_apps::View;
+    let clock_ready=epoch_ms().is_some();
+    critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();View{
+        draft:s.draft,phase:s.timer.phase(),remaining:s.timer.remaining(now()),alarm:s.alarm.phase(),
+        armed_hour:s.alarm.hour,armed_minute:s.alarm.minute,armed_daily:s.alarm.daily,
+        clock_ready,volume:s.volume,speaker:s.speaker
+    }})
+}
+pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
+    use stackchan_super_core::ui::local_apps::Action::*;
+    let epoch=epoch_ms();
+    critical_section::with(|cs|{
+        let mut s=STATE.borrow(cs).borrow_mut();
+        match action{
+            TimerPreset(n)=>{if !matches!(s.timer.phase(),Phase::Running|Phase::Ringing){s.draft.seconds=n.clamp(10,7200);}},
+            TimerAdjust(n)=>{if !matches!(s.timer.phase(),Phase::Running|Phase::Ringing){s.draft.seconds=(i32::from(s.draft.seconds)+i32::from(n)).clamp(10,7200) as u16;}},
+            TimerStart=>{let seconds=s.draft.seconds;let _=s.timer.start(now(),u32::from(seconds));},
+            TimerCancel=>{s.timer.stop();if s.pending==Some(Sound::Alarm){s.pending=None;s.sound=SoundState::Idle;}},
+            AlarmHour(n)=>s.draft.hour=(i16::from(s.draft.hour)+i16::from(n)).rem_euclid(24) as u8,
+            AlarmMinute(n)=>s.draft.minute=(i16::from(s.draft.minute)+i16::from(n)).rem_euclid(60) as u8,
+            AlarmRepeat=>s.draft.daily=!s.draft.daily,
+            AlarmArm=>{if let Some(epoch)=epoch{let d=s.draft;if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{let _=s.alarm.arm(epoch,d.hour,d.minute,d.daily);}}},
+            AlarmCancel=>{s.alarm.cancel();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
+            AlarmStop=>{s.alarm.stop_ring();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
+            Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
+        }
+    });
+}
 pub struct Status{pub phase:Phase,pub remaining:u32,pub speaker:bool,pub touch:bool,pub volume:u8,pub sound:SoundState}
 pub fn status()->Status{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();Status{phase:s.timer.phase(),remaining:s.timer.remaining(now()),speaker:s.speaker,touch:s.touch,volume:s.volume,sound:s.sound}})}
 #[embassy_executor::task]
 pub async fn clock(){
     let mut previous=Phase::Idle;
     loop{
+        let epoch=epoch_ms();
         let phase=critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();
             if s.timer.tick(now())&&s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Alarm);s.sound=SoundState::Queued;}
+            if s.alarm.tick(epoch,now())&&s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::WallAlarm);s.sound=SoundState::Queued;}
             s.timer.phase()});
         if phase!=previous{log::info!("[timer] state={:?}",phase);previous=phase;}
         mic::watchdog();

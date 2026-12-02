@@ -22,7 +22,8 @@ const MAIN:&[Row]=&[
     row("録音と再生",Action,None,None),
     row("配色",Choice,None,None),
     row("Wi-Fi設定",Action,Some(Navigate(Screen::Wifi)),Some(Icon::Wifi)),
-    row("アラーム設定",Action,None,Some(Icon::Clock)),
+    row("アラーム設定",Action,Some(Navigate(Screen::Alarm)),Some(Icon::Clock)),
+    row("設定",Action,Some(Navigate(Screen::Settings)),Some(Icon::Apps)),
 ];
 const FACES:&[Row]=&[
     row("戻る",Action,Some(Navigate(Screen::Drawer)),Some(Icon::Back)),
