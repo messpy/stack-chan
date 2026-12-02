@@ -59,7 +59,7 @@ async fn action_result(socket:&mut TcpSocket<'_>, result:Result<(),Error>){
 async fn stage_result(socket:&mut TcpSocket<'_>,result:Result<(),stackchan_super_core::storage::StorageError>){
     use stackchan_super_core::storage::StorageError;
     let (status,body)=match result {
-        Ok(())=>("202 Accepted","{\"staged\":true,\"persistent\":false,\"flash_commit_enabled\":false}"),
+        Ok(())=>("202 Accepted","{\"staged\":true,\"persistent\":false}"),
         Err(StorageError::Exhausted)=>("409 Conflict","{\"error\":\"pending or profile capacity\"}"),
         Err(StorageError::Unavailable)=>("503 Service Unavailable","{\"error\":\"settings unavailable\"}"),
         Err(_)=>("400 Bad Request","{\"error\":\"invalid settings\"}"),
@@ -169,9 +169,16 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
                 Status::Saved=>"saved",Status::Failed=>"failed",
             };
             let mut body=heapless::String::<128>::new();
-            let _=write!(body,"{{\"state\":\"{}\",\"available\":{},\"flash_commit_enabled\":false}}",state,request::available());
+            let _=write!(body,"{{\"state\":\"{}\",\"available\":{},\"flash_commit_enabled\":{}}}",state,request::available(),request::available());
             reply(socket,"200 OK",json,&body).await;
         }
+        Ok(Route::SettingsSave(wifi))=>{
+            match crate::storage::request::request_commit(wifi){
+                Ok(())=>reply(socket,"202 Accepted",json,"{\"accepted\":true,\"persistent\":false,\"reboot_expected\":true}").await,
+                Err(stackchan_super_core::storage::StorageError::Exhausted)=>reply(socket,"409 Conflict",json,"{\"error\":\"busy or pending Wi-Fi consent required\"}").await,
+                Err(_)=>reply(socket,"503 Service Unavailable",json,"{\"error\":\"settings unavailable\"}").await,
+            }
+        },
         Ok(Route::WifiCancel) => {
             match crate::storage::request::cancel(){
                 Ok(())=>reply(socket,"200 OK",json,"{\"cancelled\":true,\"persistent\":false}").await,
