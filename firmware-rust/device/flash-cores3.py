@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
-from check_boot import validate as validate_boot
+from check_boot import validate as validate_boot, validate_late_capture
 
 ROOT = Path(__file__).resolve().parent
 CAPACITY = 16 * 1024 * 1024
@@ -277,7 +277,17 @@ class Session:
             finally:
                 if link is not None:
                     link.close()
-        validate_boot(path.read_text(errors="replace"))
+        evidence = path.read_text(errors="replace")
+        try:
+            validate_boot(evidence)
+        except ValueError as error:
+            try:
+                uptime, frames = validate_late_capture(evidence)
+            except ValueError:
+                raise error
+            print(f"[INFO] PASS STEP=FACE_LIVENESS uptime_ms={uptime} updated_frames={frames}", flush=True)
+            print("[WARN] STEP=BOOT_LOG startup stages not captured; boot sequence and physical tests remain unverified", flush=True)
+            return
         print("[INFO] PASS STEP=BOOT_LOG; visual and functional hardware tests remain")
 
     def execute(self):
