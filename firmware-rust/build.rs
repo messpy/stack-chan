@@ -8,7 +8,7 @@ fn main(){
     let font=fontdue::Font::from_bytes(fs::read(path).expect("existing k8x12 font"),fontdue::FontSettings::default()).expect("parse k8x12");
     let mut output=String::new();
     let mut chars:Vec<char>=(32u8..=126).map(char::from).collect();
-    chars.extend("設定ミニアプリタイマー開始停止切替中利用不可コードのみ・接続未".chars());
+    chars.extend("設定ミニアプリタイマー開始停止切替中利用不可コードのみ・接続未顔シンプルいぬ画像ジト目表情通常うれしい怒り悲しい暑い眠い吹き出し手カメラ見回すサーボ音を再生録音と再生配色白黒戻るアラーム".chars());
     chars.sort_unstable();chars.dedup();
     for (name,size,list) in [("SMALL",12.0,chars),("LARGE",24.0,"0123456789:-".chars().collect())]{
         writeln!(output,"static {name}: &[Glyph] = &[").unwrap();

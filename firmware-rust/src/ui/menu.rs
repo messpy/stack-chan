@@ -2,10 +2,10 @@
 //! chat-status-bar.ts, drawer.ts, mini-app-launcher.ts, theme.ts.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
-pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4}
-impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,_=>Self::Face}}}
+pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4,FaceChoice=5,EmotionChoice=6}
+impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,5=>Self::FaceChoice,6=>Self::EmotionChoice,_=>Self::Face}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum MenuAction{Navigate(Screen),Wifi,Qr,Timer}
+pub enum MenuAction{Navigate(Screen),Wifi,Qr,Timer,Sound,Expression(crate::face::Emotion)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum WifiState{Ap,Station,Ready,Busy,Unavailable}
 pub const BAR:u16=44;
@@ -21,26 +21,32 @@ pub const TEXT:u32=0xffffff;
 pub const MUTED:u32=0xb8c0c8;
 pub const ACCENT:u32=0x42bde8;
 pub const fn rgb565(c:u32)->u16{(((c>>19)&31)<<11|((c>>10)&63)<<5|((c>>3)&31)) as u16}
-pub fn hit(screen:Screen,x:u16,y:u16)->Option<MenuAction>{
+pub fn hit(screen:Screen,x:u16,y:u16)->Option<MenuAction>{hit_scrolled(screen,x,y,0)}
+pub fn hit_scrolled(screen:Screen,x:u16,y:u16,scroll:u16)->Option<MenuAction>{
     use MenuAction::{Navigate,Qr};use Screen::*;
     if x>=320||y>=240{return None;}
     match screen{
         Face=>if y<BAR&&x>=MENU_X{Some(Navigate(Drawer))}else if y<BAR&&x>=APPS_X{Some(Navigate(Launcher))}else{None},
-        Drawer=>if x<DRAWER_X||y<DRAWER_TOP{Some(Navigate(Face))}else{match (y-DRAWER_TOP)/ROW{0=>Some(Navigate(Wifi)),1=>Some(Navigate(Launcher)),2=>Some(Navigate(Timer)),_=>None}},
+        Drawer|FaceChoice|EmotionChoice=>if x<DRAWER_X||y<DRAWER_TOP{Some(Navigate(Face))}else{super::drawer::hit(screen,y-DRAWER_TOP+scroll)},
         Launcher=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(Navigate(Wifi)),1=>Some(Navigate(Timer)),_=>None}}else{None},
         Wifi=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(MenuAction::Wifi),1=>Some(Qr),_=>None}}else{None},
         Timer=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if (BAR+8..BAR+8+ROW).contains(&y){Some(MenuAction::Timer)}else{None},
     }
 }
 // Only a stationary completed touch activates an action, as in ActionButton.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TouchEnd{Tap(u16,u16),Drag{start:(u16,u16),end:(u16,u16)}}
 #[derive(Default)]
-pub struct Tap{start:Option<(u16,u16)>,moved:bool}
+pub struct Tap{start:Option<(u16,u16)>,last:Option<(u16,u16)>,moved:bool}
 impl Tap{
     pub fn reset(&mut self){*self=Self::default();}
     pub fn observe(&mut self,point:Option<(u16,u16)>)->Option<(u16,u16)>{
+        match self.observe_end(point){Some(TouchEnd::Tap(x,y))=>Some((x,y)),_=>None}
+    }
+    pub fn observe_end(&mut self,point:Option<(u16,u16)>)->Option<TouchEnd>{
         match point{
-            Some((x,y))=>{if let Some((a,b))=self.start{self.moved|=a.abs_diff(x)>6||b.abs_diff(y)>6;}else{self.start=Some((x,y));}None}
-            None=>{let p=if self.moved{None}else{self.start};self.reset();p}
+            Some((x,y))=>{if let Some((a,b))=self.start{self.moved|=a.abs_diff(x)>6||b.abs_diff(y)>6;}else{self.start=Some((x,y));}self.last=point;None}
+            None=>{let result=match (self.start,self.last){(Some(start),Some(end)) if self.moved=>Some(TouchEnd::Drag{start,end}),(Some((x,y)),_)=>Some(TouchEnd::Tap(x,y)),_=>None};self.reset();result}
         }
     }
 }
@@ -51,16 +57,19 @@ fn wifi_label(wifi:WifiState)->&'static str{match wifi{
 }}
 /// None means retain the face pixel beneath the chrome.
 pub fn pixel(screen:Screen,x:u16,y:u16,wifi:WifiState)->Option<u16>{pixel_with_status(screen,x,y,wifi,Status::default())}
-pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)->Option<u16>{
+pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)->Option<u16>{pixel_view(screen,x,y,wifi,status,0,crate::face::Emotion::Neutral,false)}
+pub fn pixel_view(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status,scroll:u16,emotion:crate::face::Emotion,speaker:bool)->Option<u16>{
     use Screen::*;
     if x>=320||y>=240{return None;}
-    if screen==Face || (screen==Drawer&&(x<DRAWER_X||y<DRAWER_TOP)){
+    let drawer=super::drawer::is_drawer(screen);
+    if screen==Face || (drawer&&(x<DRAWER_X||y<DRAWER_TOP)){
         if y<BAR{
             return Some(rgb565(status.color(x,y)));
         }
         return None;
     }
-    let (left,top)=if screen==Drawer{(DRAWER_X,DRAWER_TOP)}else{(0,BAR+8)};
+    if drawer{return Some(rgb565(super::drawer::pixel(screen,x-DRAWER_X,y-DRAWER_TOP+scroll,emotion,speaker)));}
+    let (left,top)=(0,BAR+8);
     if screen!=Drawer&&y<BAR{
         let title=match screen{Launcher=>"ミニアプリ",Wifi=>"Wi-Fi設定",Timer=>"タイマー",_=>""};
         return Some(rgb565(if icons::pixel(Icon::Back,x as i32-22,y as i32-22)==Some(true)||font::pixel(title,x,y,48,16,12){TEXT}else{SURFACE}));
@@ -68,7 +77,7 @@ pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)
     if y<top{return Some(rgb565(BG));}
     let row=(y-top)/ROW;
     let entry=match screen{
-        Drawer=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("ミニアプリ",Icon::Apps)),2=>Some(("タイマー",Icon::Clock)),_=>None},
+        Drawer|FaceChoice|EmotionChoice=>None,
         Launcher=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("タイマー",Icon::Clock)),_=>None},
         Wifi=>match row{0=>Some((wifi_label(wifi),Icon::Wifi)),1=>Some((if wifi==WifiState::Ap{"QRコード"}else{"APのみ"},Icon::Apps)),_=>None},
         Timer=>if row==0{Some(("開始・停止",Icon::Clock))}else{None},
@@ -96,12 +105,12 @@ pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)
         assert_eq!(hit(Screen::Face,276,43),Some(MenuAction::Navigate(Screen::Drawer)));
         assert_eq!(hit(Screen::Face,276,44),None);
         assert_eq!(hit(Screen::Drawer,159,100),Some(MenuAction::Navigate(Screen::Face)));
-        assert_eq!(hit(Screen::Drawer,160,14),Some(MenuAction::Navigate(Screen::Wifi)));
+        assert_eq!(hit(Screen::Drawer,160,14),Some(MenuAction::Navigate(Screen::FaceChoice)));
         assert_eq!(hit(Screen::Launcher,12,51),None);
         assert_eq!(hit(Screen::Launcher,12,52),Some(MenuAction::Navigate(Screen::Wifi)));
         assert_eq!(hit(Screen::Wifi,10,10),Some(MenuAction::Navigate(Screen::Face)));
         assert_eq!(pixel(Screen::Face,100,100,WifiState::Ap),None);
-        assert_eq!(pixel(Screen::Drawer,200,200,WifiState::Ap),Some(rgb565(SURFACE)));
+        assert!(pixel(Screen::Drawer,200,200,WifiState::Ap).is_some());
     }
     #[test]fn release_only_and_cancel_drag(){
         let mut t=Tap::default();

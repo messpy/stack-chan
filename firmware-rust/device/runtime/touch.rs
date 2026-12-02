@@ -1,5 +1,5 @@
 use embassy_time::{Duration,Timer};
-use stackchan_super_core::ui::menu::{self,MenuAction,Screen,Tap};
+use stackchan_super_core::ui::menu::{self,MenuAction,Screen,Tap,TouchEnd};
 use crate::{board::TouchTy,face};
 #[embassy_executor::task]
 pub async fn input(mut touch:TouchTy){
@@ -17,14 +17,23 @@ pub async fn input(mut touch:TouchTy){
                 let current=(screen,qr);
                 if last!=Some(current){blocked=true;tap.reset();last=Some(current);}
                 if blocked{if point.is_none(){blocked=false;}}
-                else if let Some((x,y))=tap.observe(point){
+                else if let Some(event)=tap.observe_end(point){
+                    if let TouchEnd::Drag{start,end}=event{
+                        if !qr&&screen.is_some_and(stackchan_super_core::ui::drawer::is_drawer)&&start.0>=160&&start.1>=14{
+                            if start.1.abs_diff(end.1)>=8{face::scroll_drawer(screen.unwrap(),i32::from(start.1)-i32::from(end.1));}
+                        }
+                        continue;
+                    }
+                    let TouchEnd::Tap(x,y)=event else{continue;};
                     if qr{let _=face::toggle_qr();}
                     else if let Some(screen)=screen{
-                        match menu::hit(screen,x,y){
+                        match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){
                             Some(MenuAction::Navigate(next))=>face::navigate(next),
                             Some(MenuAction::Wifi)=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);},
                             Some(MenuAction::Qr)=>{if face::toggle_qr(){face::navigate(Screen::Face);}},
                             Some(MenuAction::Timer)=>super::toggle_timer(),
+                            Some(MenuAction::Sound)=>{if super::request_sound().is_ok(){face::navigate(Screen::Face);}},
+                            Some(MenuAction::Expression(e))=>{face::request_expression(e);face::navigate(Screen::Drawer);},
                             None=>{},
                         }
                     }

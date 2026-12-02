@@ -4,7 +4,7 @@ use m5stack_avatar_rs::stackchan::AsyncDisplay;
 use stackchan_super_core::face::{Motion, Pose, TILES, MAX_BAND_BYTES, render_band};
 use log::{info, error};
 use crate::board::DisplayTy;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use stackchan_super_core::face::Emotion;
 use stackchan_super_core::network::wifi::WifiQr;
 use crate::network::{config, control};
@@ -13,15 +13,21 @@ use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS, menu};
 use menu::Screen;
 static SCREEN_REQUEST:AtomicU8=AtomicU8::new(0);
 static SCREEN_VISIBLE:AtomicU8=AtomicU8::new(255);
-pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
+static DRAWER_SCROLL:AtomicU16=AtomicU16::new(0);
+pub fn drawer_scroll()->u16{DRAWER_SCROLL.load(Ordering::Relaxed)}
+pub fn scroll_drawer(screen:Screen,delta:i32){
+    let next=(i32::from(drawer_scroll())+delta).clamp(0,i32::from(stackchan_super_core::ui::drawer::max_scroll(screen))) as u16;
+    if next!=drawer_scroll(){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(next,Ordering::Relaxed);}
+}
+pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status)->bool{
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
-                let value=menu::pixel_with_status(screen,x as u16,(y+row) as u16,wifi,status).unwrap_or_else(||{
+                let value=menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker).unwrap_or_else(||{
                     if stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16){0xffff}else{0}
                 });
                 let i=(row*320+x)*2;
@@ -159,12 +165,15 @@ pub async fn render(display: &'static mut DisplayTy) {
         let screen=requested_screen();
         let wifi=menu_wifi();
         let status=current_status();
+        let scroll=drawer_scroll();
+        let speaker=crate::runtime::status().speaker;
+        let view_emotion=if stackchan_super_core::ui::drawer::is_drawer(screen){Some(pose.emotion)}else{None};
         // First face transfer remains measured by the existing boot path.
         if frames>0 {
-            if menu_drawn!=Some((screen,wifi,status)){
+            if menu_drawn!=Some((screen,wifi,status,scroll,speaker,view_emotion)){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose,status).await{
+                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;
