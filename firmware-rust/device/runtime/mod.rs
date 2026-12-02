@@ -47,7 +47,7 @@ pub fn set_volume(v:u8)->Result<(),Error>{
     if v>100{return Err(Error::InvalidInput)}
     critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.speaker{return Err(Error::Unsupported)}s.volume=v;Ok(())})
 }
-pub fn request_sound()->Result<(),Error>{critical_section::with(|cs|{
+pub fn request_sound()->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{
     let mut s=STATE.borrow(cs).borrow_mut();
     if !s.speaker{return Err(Error::Unsupported)}
     if s.pending.is_some()||s.sound==SoundState::Playing||s.jobs.ringing(){return Err(Error::Busy)}
