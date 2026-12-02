@@ -14,6 +14,7 @@ pub fn start() -> ! {
     runtime::restore_volume(settings.volume);
     runtime::restore_sounds(settings.sounds);
     runtime::restore_alarms(settings.alarms);
+    let _=face::set_appearance(settings.appearance);
     info!("[startup] component=display state=done");
     if let Some((parts,cpu,interrupt))=head {
         let stack=HEAD_STACK.init(esp_hal::system::Stack::new());
