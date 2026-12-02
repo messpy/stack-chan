@@ -38,10 +38,12 @@ async fn observe(stack: Stack<'_>) {
                 if previous != Some(address) {
                     info!("[wifi] mode=sta state=connected ip={}",address);
                 }
+                super::control::set_sta_connected(true);
                 previous = Some(address);
                 let _=waiting.elapsed(Instant::now().as_millis(),true,true);
                 warned = false;
             } else {
+                super::control::set_sta_connected(false);
                 previous = None;
                 let now = Instant::now().as_millis();
                 let elapsed=waiting.elapsed(now,true,false).unwrap_or(0);
@@ -55,6 +57,7 @@ async fn observe(stack: Stack<'_>) {
                 }
             }
         } else {
+            super::control::set_sta_connected(false);
             if previous.take().is_some() { info!("[wifi] mode=sta state=offline"); }
             let _=waiting.elapsed(Instant::now().as_millis(),false,false);
             warned = false;
@@ -81,6 +84,7 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
             if super::control::wait().await == super::control::Request::StartAp { break super::control::Request::StartAp; }
         }
     }).await;
+    super::control::set_sta_connected(false);
     match outcome {
         Either3::First(_) => Exit::Exhausted,
         Either3::Second(embassy_futures::select::Either::Second(())) => Exit::Exhausted,

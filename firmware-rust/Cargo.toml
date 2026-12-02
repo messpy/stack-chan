@@ -11,6 +11,9 @@ path = "src/lib.rs"
 [dependencies]
 qrcodegen-no-heap = "=1.8.1"
 
+[build-dependencies]
+fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }
+
 [profile.release]
 opt-level = "s"
 lto = true

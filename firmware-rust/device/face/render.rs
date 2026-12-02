@@ -16,12 +16,12 @@ static SCREEN_VISIBLE:AtomicU8=AtomicU8::new(255);
 pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose)->bool{
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
-                let value=menu::pixel(screen,x as u16,(y+row) as u16,wifi).unwrap_or_else(||{
+                let value=menu::pixel_with_status(screen,x as u16,(y+row) as u16,wifi,status).unwrap_or_else(||{
                     if stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16){0xffff}else{0}
                 });
                 let i=(row*320+x)*2;
@@ -31,6 +31,16 @@ async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Sc
         if display.blit(0,y as i32,320,2,&buf[..1280]).await.is_err(){return false;}
     }
     true
+}
+fn current_status()->stackchan_super_core::ui::status::Status{
+    use stackchan_super_core::ui::status::{Status,Network,Clock};
+    let network=match control::state(){
+        control::State::Ap=>Network::Ap,
+        control::State::Station if control::sta_connected()=>Network::Connected,
+        control::State::Station|control::State::Switching=>Network::Connecting,
+        _=>Network::Offline,
+    };
+    Status{clock:Clock::from_epoch(crate::runtime::wall_clock::now()),network}
 }
 fn menu_wifi()->menu::WifiState{
     match control::state(){
@@ -148,18 +158,19 @@ pub async fn render(display: &'static mut DisplayTy) {
         pose.emotion = decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral);
         let screen=requested_screen();
         let wifi=menu_wifi();
+        let status=current_status();
         // First face transfer remains measured by the existing boot path.
         if frames>0 {
-            if menu_drawn!=Some((screen,wifi)){
+            if menu_drawn!=Some((screen,wifi,status)){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose).await{
+                if !paint_menu(display,&mut buf,screen,wifi,pose,status).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;
                     continue;
                 }
-                menu_drawn=Some((screen,wifi));
+                menu_drawn=Some((screen,wifi,status));
                 SCREEN_VISIBLE.store(screen as u8,Ordering::Relaxed);
                 previous=None;
             }

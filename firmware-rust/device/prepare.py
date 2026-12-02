@@ -69,6 +69,9 @@ def main():
         match point {''')
     core.mkdir()
     shutil.copy2(root / "Cargo.toml", core / "Cargo.toml")
+    shutil.copy2(root / "build.rs", core / "build.rs")
+    (core / "assets").mkdir()
+    shutil.copy2(root.parent / "firmware/host/modules/ui/assets/fonts/k8x12.ttf", core / "assets/k8x12.ttf")
     shutil.copytree(root / "src", core / "src")
     shutil.copy2(root / "device/local.rs", board / "src/tasks/local.rs")
     for path, content in [(manifest,m),(main_rs,s),(tasks,t),(touch,i)]:

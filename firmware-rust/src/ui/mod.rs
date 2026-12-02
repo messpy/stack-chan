@@ -47,3 +47,7 @@ mod tests{
 }
 
 pub mod menu;
+
+pub mod font;
+pub mod icons;
+pub mod status;

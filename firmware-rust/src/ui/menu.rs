@@ -44,83 +44,47 @@ impl Tap{
         }
     }
 }
-fn glyph(b:u8)->[u8;7]{
-    match b{
-        b'A'=>[14,17,17,31,17,17,17],
-        b'B'=>[30,17,17,30,17,17,30],
-        b'C'=>[14,17,16,16,16,17,14],
-        b'D'=>[30,17,17,17,17,17,30],
-        b'E'=>[31,16,16,30,16,16,31],
-        b'F'=>[31,16,16,30,16,16,16],
-        b'G'=>[14,17,16,23,17,17,14],
-        b'I'=>[31,4,4,4,4,4,31],
-        b'K'=>[17,18,20,24,20,18,17],
-        b'L'=>[16,16,16,16,16,16,31],
-        b'M'=>[17,27,21,21,17,17,17],
-        b'N'=>[17,25,21,19,17,17,17],
-        b'O'=>[14,17,17,17,17,17,14],
-        b'P'=>[30,17,17,30,16,16,16],
-        b'Q'=>[14,17,17,17,21,18,13],
-        b'R'=>[30,17,17,30,20,18,17],
-        b'S'=>[15,16,16,14,1,1,30],
-        b'T'=>[31,4,4,4,4,4,4],
-        b'U'=>[17,17,17,17,17,17,14],
-        b'V'=>[17,17,17,17,17,10,4],
-        b'W'=>[17,17,17,21,21,21,10],
-        b'Y'=>[17,17,10,4,4,4,4],
-        _=>[0;7],
-    }
-}
-fn text_pixel(text:&[u8],x:u16,y:u16,left:u16,top:u16,scale:u16)->bool{
-    if x<left||y<top{return false;}
-    let dx=(x-left)/scale;let dy=(y-top)/scale;
-    if dy>=7||dx%6>=5{return false;}
-    let Some(&b)=text.get(usize::from(dx/6))else{return false;};
-    glyph(b)[usize::from(dy)]&(1<<(4-dx%6))!=0
-}
-
-fn icon(x:u16,y:u16,left:u16,kind:u8)->bool{
-    if x<left+12||x>=left+32||y<12||y>=32{return false;}
-    let a=x-left-12;let b=y-12;
-    match kind{
-        0=> (3..17).contains(&a)&&matches!(b,4|5|9|10|14|15),
-        1=> (a<8||a>=12)&&(b<8||b>=12),
-        _=> (a>=3&&a<=16&&(9..=10).contains(&b))||(a>=3&&a<=11&&(a.abs_diff(3)==b.abs_diff(10)||a.abs_diff(3)==b.abs_diff(9))),
-    }
-}
-fn wifi_label(wifi:WifiState)->&'static[u8]{match wifi{
-    WifiState::Ap=>b"STOP AP",WifiState::Station|WifiState::Ready=>b"START AP",
-    WifiState::Busy=>b"WIFI BUSY",WifiState::Unavailable=>b"UNAVAILABLE",
+use super::{font,icons::{self,Icon},status::Status};
+fn wifi_label(wifi:WifiState)->&'static str{match wifi{
+    WifiState::Ap=>"AP停止",WifiState::Station|WifiState::Ready=>"AP開始",
+    WifiState::Busy=>"切替中",WifiState::Unavailable=>"利用不可",
 }}
 /// None means retain the face pixel beneath the chrome.
-pub fn pixel(screen:Screen,x:u16,y:u16,wifi:WifiState)->Option<u16>{
+pub fn pixel(screen:Screen,x:u16,y:u16,wifi:WifiState)->Option<u16>{pixel_with_status(screen,x,y,wifi,Status::default())}
+pub fn pixel_with_status(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status)->Option<u16>{
     use Screen::*;
     if x>=320||y>=240{return None;}
     if screen==Face || (screen==Drawer&&(x<DRAWER_X||y<DRAWER_TOP)){
-        if y<BAR&&x>=APPS_X{
-            let on=icon(x,y,if x>=MENU_X{MENU_X}else{APPS_X},if x>=MENU_X{0}else{1});
-            return Some(rgb565(if on{TEXT}else{SURFACE}));
+        if y<BAR{
+            return Some(rgb565(status.color(x,y)));
         }
         return None;
     }
     let (left,top)=if screen==Drawer{(DRAWER_X,DRAWER_TOP)}else{(0,BAR+8)};
     if screen!=Drawer&&y<BAR{
-        let title:&[u8]=match screen{Launcher=>b"MINI APPS",Wifi=>b"WIFI",Timer=>b"TIMER",_=>b""};
-        return Some(rgb565(if icon(x,y,0,2)||text_pixel(title,x,y,48,15,2){TEXT}else{SURFACE}));
+        let title=match screen{Launcher=>"ミニアプリ",Wifi=>"Wi-Fi設定",Timer=>"タイマー",_=>""};
+        return Some(rgb565(if icons::pixel(Icon::Back,x as i32-22,y as i32-22)==Some(true)||font::pixel(title,x,y,48,16,12){TEXT}else{SURFACE}));
     }
     if y<top{return Some(rgb565(BG));}
     let row=(y-top)/ROW;
-    let label:Option<&[u8]>=match screen{
-        Drawer=>match row{0=>Some(b"WIFI"),1=>Some(b"MINI APPS"),2=>Some(b"TIMER"),_=>None},
-        Launcher=>match row{0=>Some(b"WIFI"),1=>Some(b"TIMER"),_=>None},
-        Wifi=>match row{0=>Some(wifi_label(wifi)),1=>Some(if wifi==WifiState::Ap{b"QR CODE"}else{b"QR AP ONLY"}),_=>None},
-        Timer=>if row==0{Some(b"TIMER TOGGLE")}else{None},
+    let entry=match screen{
+        Drawer=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("ミニアプリ",Icon::Apps)),2=>Some(("タイマー",Icon::Clock)),_=>None},
+        Launcher=>match row{0=>Some(("Wi-Fi設定",Icon::Wifi)),1=>Some(("タイマー",Icon::Clock)),_=>None},
+        Wifi=>match row{0=>Some((wifi_label(wifi),Icon::Wifi)),1=>Some((if wifi==WifiState::Ap{"QRコード"}else{"APのみ"},Icon::Apps)),_=>None},
+        Timer=>if row==0{Some(("開始・停止",Icon::Clock))}else{None},
         Face=>None,
     };
-    let color=if let Some(label)=label{
-        if text_pixel(label,x,y,left+12,top+row*ROW+15,2){
-            if screen==Wifi&&((row==0&&matches!(wifi,WifiState::Unavailable|WifiState::Busy))||(row==1&&wifi!=WifiState::Ap)){MUTED}else{TEXT}
-        }else if (y-top)%ROW==ROW-1{DIVIDER}else{SURFACE}
+    let color=if let Some((label,icon))=entry{
+        let disabled=screen==Wifi&&((row==0&&matches!(wifi,WifiState::Unavailable|WifiState::Busy))||(row==1&&wifi!=WifiState::Ap));
+        let ink=if disabled{MUTED}else{TEXT};
+        let center=if screen==Drawer{20}else{24};
+        let text_left=if screen==Drawer{36}else{42};
+        match icons::pixel(icon,x as i32-i32::from(left+center),y as i32-i32::from(top+row*ROW+22)){
+            Some(true)=>ink,Some(false)=>BG,
+            None if font::pixel(label,x,y,left+text_left,top+row*ROW+16,12)=>ink,
+            _ if (y-top)%ROW==ROW-1=>DIVIDER,
+            _=>SURFACE,
+        }
     }else if screen==Drawer{SURFACE}else{BG};
     Some(rgb565(color))
 }
