@@ -43,3 +43,6 @@ The AP browser now provides SSID/password fields, authenticated staging, cancell
 
 ## Local AP gesture checkpoint
 Native three-second upper-left hold requests AP start/stop without interfering with upper-right timer. Off-at-boot can wait for an explicit request with valid private AP credentials. STA can return from AP. AP-only shutdown is terminal until restart; no claim of verified radio deinit. No flash writes, QR display or visible miniapp yet. Host gesture regression tests and CoreS3 CI are required.
+
+## AP QR interaction
+The existing native QR uses dedicated AP credentials (no STA password or web token), four-module quiet zone and the LCD's existing band buffer. A lower-left three-second hold now toggles QR while AP is active; ordinary tap dismisses the visible QR before expression changes. The 60-second timeout and AP exit clear the full screen. No hardware scan test or visible miniapp buttons yet. Flash remains disabled.

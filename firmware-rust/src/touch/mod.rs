@@ -1,9 +1,10 @@
 //! Gesture policy independent of hardware.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Action{CycleExpression,ToggleTimer,ToggleAp}
+pub enum Action{CycleExpression,ToggleTimer,ToggleAp,ToggleQr}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Corner{Left,Right}
+enum Corner{Left,Right,Qr}
 fn corner(x:u16,y:u16)->Option<Corner>{
+    if x<40&&(200..240).contains(&y){return Some(Corner::Qr);}
     if y>40{return None;}
     if x<40{Some(Corner::Left)}else if (280..320).contains(&x){Some(Corner::Right)}else{None}
 }
@@ -19,7 +20,7 @@ impl Gesture{
             if !self.fired&&now.saturating_sub(start)>=3000{
                 if let Some(c)=self.corner{
                     self.fired=true;
-                    return Some(match c{Corner::Left=>Action::ToggleAp,Corner::Right=>Action::ToggleTimer});
+                    return Some(match c{Corner::Left=>Action::ToggleAp,Corner::Right=>Action::ToggleTimer,Corner::Qr=>Action::ToggleQr});
                 }
             }
         }else{
@@ -39,6 +40,17 @@ mod tests{
         assert_eq!(g.observe(100,Some((300,20))),None);
         assert_eq!(g.observe(3100,Some((300,20))),Some(Action::ToggleTimer));
         assert_eq!(g.observe(4000,Some((300,20))),None);
+    }
+    #[test]fn qr_corner_requires_hold(){
+        let mut g=Gesture::default();
+        assert_eq!(g.observe(0,Some((20,220))),None);
+        assert_eq!(g.observe(2999,Some((20,220))),None);
+        assert_eq!(g.observe(3000,Some((20,220))),Some(Action::ToggleQr));
+        assert_eq!(g.observe(6000,Some((20,220))),None);
+        g.observe(6001,None);
+        g.observe(7000,Some((20,220)));
+        g.observe(8000,Some((20,20)));
+        assert_eq!(g.observe(11000,Some((20,220))),None);
     }
     #[test]fn ap_requires_continuous_hold_and_release(){
         let mut g=Gesture::default();

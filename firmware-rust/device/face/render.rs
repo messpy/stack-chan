@@ -4,12 +4,21 @@ use m5stack_avatar_rs::stackchan::AsyncDisplay;
 use stackchan_super_core::face::{Motion, Pose, TILES, MAX_BAND_BYTES, render_band};
 use log::{info, error};
 use crate::board::DisplayTy;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use stackchan_super_core::face::Emotion;
 use stackchan_super_core::network::wifi::WifiQr;
 use crate::network::{config, control};
 
-const QR_DISPLAY_MS: u64 = 60_000;
+use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS};
+
+static QR_TOGGLE:AtomicBool=AtomicBool::new(false);
+static QR_VISIBLE:AtomicBool=AtomicBool::new(false);
+pub fn qr_visible()->bool{QR_VISIBLE.load(Ordering::Relaxed)}
+pub fn toggle_qr()->bool{
+    if control::state()!=control::State::Ap{return false;}
+    QR_TOGGLE.store(true,Ordering::Relaxed);
+    true
+}
 
 // Two full LCD scanlines fit in the existing 1440-byte DMA band buffer.
 // The face task remains the only owner of the display.
@@ -48,9 +57,8 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut previous: Option<Pose> = None;
     let mut buf = [0u8; MAX_BAND_BYTES];
     let mut failures = 0u32;
-    let mut ap_seen = false;
+    let mut qr_window=QrWindow::default();
     let mut qr_dirty = false;
-    let mut qr_until = 0u64;
     let mut frames = 0u32;
     let mut window_frames = 0u32;
     let mut window_draw_ms = 0u64;
@@ -60,31 +68,38 @@ pub async fn render(display: &'static mut DisplayTy) {
     loop {
         let now = Instant::now().as_millis();
         let ap = control::state() == control::State::Ap;
-        if !ap { ap_seen = false; }
+        let toggle=QR_TOGGLE.swap(false,Ordering::Relaxed);
         // Complete the first face frame before presenting the setup overlay.
-        if ap && !ap_seen && frames > 0 && !qr_dirty {
-            ap_seen = true;
+        let mut wanted=qr_window.observe(now,ap&&frames>0,toggle);
+        if wanted&&!qr_dirty {
             if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {
                 // Mark dirty BEFORE transferring any credential-bearing pixels.
                 qr_dirty = true;
                 APPLIED.store(255, Ordering::Relaxed);
                 if paint_setup(display, &mut buf, Some(&qr)).await {
-                    qr_until = Instant::now().as_millis().saturating_add(QR_DISPLAY_MS);
+                    qr_window.drawn(Instant::now().as_millis());
+                    QR_VISIBLE.store(true,Ordering::Relaxed);
                     info!("[wifi] qr=shown duration_ms={}", QR_DISPLAY_MS);
                 } else {
-                    qr_until = 0;
+                    qr_window.failed();
+                    wanted=false;
                     error!("[wifi] qr=failed reason=lcd_or_session");
                 }
             } else {
+                qr_window.failed();
+                wanted=false;
                 error!("[wifi] qr=failed reason=encode");
             }
         }
         if qr_dirty {
-            if control::state() == control::State::Ap && Instant::now().as_millis() < qr_until {
+            if wanted&&control::state()==control::State::Ap {
+                // Keep overlay polling local; face draw status remains unconfirmed.
                 Timer::after(Duration::from_millis(100)).await;
                 continue;
             }
+            QR_VISIBLE.store(false,Ordering::Relaxed);
             if !paint_setup(display, &mut buf, None).await {
+                qr_window.failed();
                 error!("[wifi] qr=clear_failed reason=lcd");
                 Timer::after(Duration::from_millis(500)).await;
                 continue;
