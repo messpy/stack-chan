@@ -79,21 +79,34 @@ fn process(line:&[u8]){
 #[embassy_executor::task]
 pub async fn run(peripheral:USB_DEVICE<'static>){
     if config::USB_TOKEN.len()!=32{
-        log::info!("[usb-rpc] state=disabled reason=no_token");return;
+        loop {
+            log::warn!("[usb-rpc] state=disabled reason=invalid_token_length");
+            Timer::after_millis(15000).await;
+        }
     }
     let mut usb=UsbSerialJtag::new(peripheral);
     log::info!("[usb-rpc] state=ready");
     let mut line=heapless::Vec::<u8,512>::new();
     let mut discard=false;
+    let mut received=0u32;
+    let mut frames=0u32;
+    let mut ticks=0u32;
     loop{
         // Bound work per tick so continuous serial traffic cannot starve UI.
         for _ in 0..128{
             let Ok(byte)=usb.read_byte() else{break;};
+            received=received.saturating_add(1);
             if byte==b'\n'{
+                if discard || !line.is_empty(){frames=frames.saturating_add(1);}
                 if discard{esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"frame_too_large\"}}");}
                 else if !line.is_empty(){process(&line);}
                 line.clear();discard=false;
             }else if !discard && line.push(byte).is_err(){line.clear();discard=true;}
+        }
+        ticks+=1;
+        if ticks>=3000 {
+            log::info!("[usb-rpc] state=ready rx_bytes={} response_attempts={}",received,frames);
+            ticks=0;
         }
         Timer::after_millis(5).await;
     }
