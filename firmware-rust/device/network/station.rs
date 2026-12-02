@@ -5,7 +5,7 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_radio::wifi::{self, Interface, WifiController, sta::StationConfig};
 use log::{info,warn};
 use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
-use super::{config, RESOURCES};
+use super::{config};
 
 async fn link(controller: &mut WifiController<'static>) {
     let mut failures=0u8;
@@ -28,7 +28,7 @@ async fn link(controller: &mut WifiController<'static>) {
     }
 }
 
-async fn observe(stack: Stack<'static>) {
+async fn observe(stack: Stack<'_>) {
     let mut previous = None;
     let mut waiting_since = None;
     let mut warned = false;
@@ -60,13 +60,13 @@ async fn observe(stack: Stack<'static>) {
     }
 }
 
-pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, iface: Interface<'static>, seed:u64) {
+pub async fn run(spawner: Spawner, mut controller: WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>) {
     let cfg = wifi::Config::Station(
         StationConfig::default().with_ssid(config::SSID).with_password(config::PASSWORD.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
     );
     if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return; }
-    let (stack, mut task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), RESOURCES.init(StackResources::new()), seed);
+    let (stack, mut task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), resources, seed);
     let _ = spawner;
     // Keep controller ownership in this task instead of transferring it to a detached task.
     use embassy_futures::select::{select3,Either3};
