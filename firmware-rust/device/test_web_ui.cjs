@@ -13,15 +13,16 @@ function browser(){
   let pending=false;
   const calls=[];
   const ctx=vm.createContext({document:{getElementById:id=>elements.get(id),querySelectorAll:selector=>selector==="[data-category-link]"?tabs:selector==="[data-category]"?panels:[]},
-    TextEncoder,AbortSignal,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
+    TextEncoder,AbortSignal,confirm:()=>true,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
       calls.push([url,options]);
       let data={};
       if(url==="/api/reminders")data={items:[{id:1,kind:"timer",remaining:20}],capacity:8,persistent:false};
       if(url==="/api/reminders/sounds")data={timer:2,alarm:1,persistent:false};
       if(url==="/api/ai/text")data={provider:"offline",generative:false,handled:true,reply:"こんにちは。"};
       if(url==="/api/ai/status")data={provider:"offline",generative:false};
-      if(url==="/api/wifi/stage")data={available:true,state:pending?"pending":"idle",flash_commit_enabled:false};
+      if(url==="/api/wifi/stage")data={available:true,state:pending?"pending":"idle",flash_commit_enabled:true};
       if(url==="/api/wifi/upsert"||url==="/api/wifi/remove"){pending=true;data={staged:true,persistent:false,flash_commit_enabled:false};}
+      if(url.startsWith("/api/settings/save"))data={accepted:true,persistent:false,reboot_expected:true};
       if(url==="/api/wifi/cancel"){pending=false;data={cancelled:true,persistent:false};}
       return {ok:true,json:async()=>data};
     }});
@@ -138,4 +139,18 @@ test("shared reminders and sound selection use authenticated endpoints",async()=
   elements.get("toneTarget").value="both";elements.get("toneChoice").value="2";
   await elements.get("toneApply").click();
   assert.equal(calls[2][0],"/api/reminders/sound/both/2");
+});
+
+test("settings save requires explicit consent for staged Wi-Fi",async()=>{
+  const {elements,calls,ctx}=browser();
+  vm.runInContext('authenticated=true;token="0123456789abcdef0123456789abcdef";wifiAvailable=true;wifiCommit=true;wifiState="pending";controls()',ctx);
+  assert.equal(elements.get("settingsSave").disabled,true);
+  await elements.get("settingsSave").click();
+  assert.equal(calls.length,0);
+  elements.get("wifiConsent").checked=true;
+  elements.get("wifiConsent").change();
+  assert.equal(elements.get("settingsSave").disabled,false);
+  await elements.get("settingsSave").click();
+  assert.equal(calls[0][0],"/api/settings/save/wifi");
+  assert.match(elements.get("saveStatus").textContent,/保存要求/);
 });
