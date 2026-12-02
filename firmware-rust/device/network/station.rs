@@ -59,12 +59,15 @@ async fn observe(stack: Stack<'_>) {
     }
 }
 
-pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>, ssid:&str, password:&str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Exit { Exhausted, ManualAp, Failed }
+
+pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>, ssid:&str, password:&str) -> Exit {
     let cfg = wifi::Config::Station(
         StationConfig::default().with_ssid(ssid).with_password(password.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
     );
-    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return false; }
+    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return Exit::Failed; }
     let (stack, mut task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), resources, seed);
     let _ = spawner;
     // Keep controller ownership in this task instead of transferring it to a detached task.
@@ -75,13 +78,9 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
         }
     }).await;
     match outcome {
-        Either3::First(_) => warn!("[wifi] state=transition_requested reason=association_failed"),
-        Either3::Third(super::control::Request::StartAp) => info!("[wifi] state=transition_requested target=ap"),
-        _ => warn!("[wifi] state=transition_requested reason=other"),
+        Either3::First(_) => Exit::Exhausted,
+        Either3::Third(super::control::Request::StartAp) => Exit::ManualAp,
+        _ => Exit::Failed,
     }
-    // Scoped runner and link futures are dropped before returning.
-    // esp-radio 0.18 stops and restarts the radio inside set_config on mode changes.
-    // Returning true only means the session ended; it does NOT authorize flash writes.
-    true
 
 }
