@@ -16,7 +16,7 @@ const MAIN:&[Row]=&[
     row("手",Choice,None,None),
     row("カメラ",Action,None,None),
     row("見回す",Toggle,None,None),
-    row("サーボ",Action,None,None),
+    row("サーボ",Action,Some(Navigate(Screen::Head)),None),
     row("LED",Toggle,None,None),
     row("音を再生",Action,Some(MenuAction::Sound),None),
     row("録音と再生",Action,None,None),

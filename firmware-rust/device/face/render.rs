@@ -16,7 +16,7 @@ static SCREEN_VISIBLE:AtomicU8=AtomicU8::new(255);
 static DRAWER_SCROLL:AtomicU16=AtomicU16::new(0);
 pub fn drawer_scroll()->u16{DRAWER_SCROLL.load(Ordering::Relaxed)}
 pub fn scroll_drawer(screen:Screen,delta:i32){
-    let next=(i32::from(drawer_scroll())+delta).clamp(0,i32::from(stackchan_super_core::ui::drawer::max_scroll(screen))) as u16;
+    let next=(i32::from(drawer_scroll())+delta).clamp(0,i32::from(stackchan_super_core::ui::menu::max_scroll(screen))) as u16;
     if next!=drawer_scroll(){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(next,Ordering::Relaxed);}
 }
 pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}

@@ -19,7 +19,7 @@ pub async fn input(mut touch:TouchTy){
                 if blocked{if point.is_none(){blocked=false;}}
                 else if let Some(event)=tap.observe_end(point){
                     if let TouchEnd::Drag{start,end}=event{
-                        if !qr&&screen.is_some_and(stackchan_super_core::ui::drawer::is_drawer)&&start.0>=160&&start.1>=14{
+                        if !qr&&screen.is_some_and(stackchan_super_core::ui::menu::scrollable)&&((screen==Some(Screen::Launcher)&&start.1>=52)||(screen!=Some(Screen::Launcher)&&start.0>=160&&start.1>=14)){
                             if start.1.abs_diff(end.1)>=8{face::scroll_drawer(screen.unwrap(),i32::from(start.1)-i32::from(end.1));}
                         }
                         if !qr&&screen==Some(Screen::Volume)&& (98..150).contains(&start.1){if let Some(MenuAction::Local(action))=stackchan_super_core::ui::local_apps::volume_hit(end.0){super::local_action(action);}}

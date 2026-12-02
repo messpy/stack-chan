@@ -39,9 +39,11 @@ fn epoch_ms()->Option<i64>{
 }
 pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     use stackchan_super_core::ui::local_apps::View;
-    let clock_ready=epoch_ms().is_some();
+    let clock_ready=epoch_ms().is_some_and(|x|(1_700_000_000_000..4_102_444_800_000).contains(&x));
+    let (ir_state,ir_count)=ir::status();
+    let (head_state,_)=head::status();
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();View{
-        draft:s.draft,phase:s.timer.phase(),remaining:s.timer.remaining(now()),alarm:s.alarm.phase(),
+        ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:s.timer.phase(),remaining:s.timer.remaining(now()),alarm:s.alarm.phase(),
         armed_hour:s.alarm.hour,armed_minute:s.alarm.minute,armed_daily:s.alarm.daily,
         clock_ready,volume:s.volume,speaker:s.speaker
     }})
@@ -49,6 +51,7 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
 pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
     use stackchan_super_core::ui::local_apps::Action::*;
     let epoch=epoch_ms();
+    match action{IrSend=>{let _=ir::send();return;},Head(d)=>{let _=head::request(d);return;},_=>{}}
     critical_section::with(|cs|{
         let mut s=STATE.borrow(cs).borrow_mut();
         match action{
@@ -56,12 +59,13 @@ pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
             TimerAdjust(n)=>{if !matches!(s.timer.phase(),Phase::Running|Phase::Ringing){s.draft.seconds=(i32::from(s.draft.seconds)+i32::from(n)).clamp(10,7200) as u16;}},
             TimerStart=>{let seconds=s.draft.seconds;let _=s.timer.start(now(),u32::from(seconds));},
             TimerCancel=>{s.timer.stop();if s.pending==Some(Sound::Alarm){s.pending=None;s.sound=SoundState::Idle;}},
-            AlarmHour(n)=>s.draft.hour=(i16::from(s.draft.hour)+i16::from(n)).rem_euclid(24) as u8,
-            AlarmMinute(n)=>s.draft.minute=(i16::from(s.draft.minute)+i16::from(n)).rem_euclid(60) as u8,
-            AlarmRepeat=>s.draft.daily=!s.draft.daily,
+            AlarmHour(n)=>{if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{s.draft.hour=(i16::from(s.draft.hour)+i16::from(n)).rem_euclid(24) as u8;}},
+            AlarmMinute(n)=>{if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{s.draft.minute=(i16::from(s.draft.minute)+i16::from(n)).rem_euclid(60) as u8;}},
+            AlarmRepeat=>{if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{s.draft.daily=!s.draft.daily;}},
             AlarmArm=>{if let Some(epoch)=epoch{let d=s.draft;if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{let _=s.alarm.arm(epoch,d.hour,d.minute,d.daily);}}},
             AlarmCancel=>{s.alarm.cancel();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
             AlarmStop=>{s.alarm.stop_ring();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
+            IrSend|Head(_)=>{},
             Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
         }
     });
