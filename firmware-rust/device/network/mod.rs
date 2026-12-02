@@ -1,4 +1,4 @@
-//! Independent Wi-Fi task. No cloud or persistent writes; authenticated HTTP only in AP mode.
+//! Independent Wi-Fi task. No cloud; explicit settings commits require checked radio shutdown; authenticated HTTP only in AP mode.
 pub(crate) mod config;
 mod dhcp;
 mod station;
@@ -12,8 +12,8 @@ use log::{info,warn};
 use stackchan_super_core::network::wifi::{Mode, validate};
 
 #[embassy_executor::task]
-pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, settings: stackchan_super_core::storage::multi::Settings) {
-    if _store.is_some() { crate::storage::request::initialize(settings); }
+pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, mut store: Option<crate::storage::SettingsStore>, settings: stackchan_super_core::storage::multi::Settings) {
+    if store.is_some() { crate::storage::request::initialize(settings); }
     let profiles = || settings.profiles.iter().filter_map(|p| {
         let ssid = core::str::from_utf8(p.ssid.get(..usize::from(p.ssid_len))?).ok()?;
         let password = core::str::from_utf8(p.password.get(..usize::from(p.password_len))?).ok()?;
@@ -23,11 +23,11 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
     });
     let restored = profiles().next();
     let first = restored.or_else(|| {
-        if config::MODE == Mode::Station { Some((config::SSID, config::PASSWORD)) } else { None }
+        if !settings.wifi_configured && config::MODE == Mode::Station { Some((config::SSID, config::PASSWORD)) } else { None }
     });
     let mut sta = first;
     let mut remaining = profiles().skip(1);
-    let mode = if restored.is_some() { Mode::Station } else { config::MODE };
+    let mode = if restored.is_some() { Mode::Station } else if settings.wifi_configured {Mode::Off} else { config::MODE };
     if validate(mode, if mode == Mode::Station { sta.map(|p| p.0).unwrap_or("") } else { config::SSID }, if mode == Mode::Station { sta.map(|p| p.1).unwrap_or("") } else { config::PASSWORD }).is_err() {
         warn!("[wifi] state=failed reason=invalid_config");
         return;
@@ -42,22 +42,17 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
     let mut return_to_station=false;
     if mode==Mode::AccessPoint&&!ap_allowed{control::publish(control::State::Unavailable,false);warn!("[wifi] state=disabled reason=invalid_ap_credentials");return;}
     if mode == Mode::Off {
-        if !ap_allowed {
-            control::publish(control::State::Unavailable,false);
-            info!("[wifi] state=disabled");
-            return;
-        }
-        control::publish(control::State::OfflineReady,true);
+        control::publish(if ap_allowed{control::State::OfflineReady}else{control::State::Unavailable},ap_allowed);
         info!("[wifi] state=offline reason=manual_ap_available");
         loop {
-            if control::wait().await==control::Request::StartAp{break;}
+            match control::wait().await{control::Request::SaveSettings=>{commit_reset(&mut store).await;},control::Request::StartAp if ap_allowed=>break,_=>{}}
         }
         current=Mode::AccessPoint;
     }
     info!("[wifi] state=starting mode={:?}", current);
     let (mut controller, interfaces) = match wifi::new(radio, Default::default()) {
         Ok(parts) => parts,
-        Err(_) => { control::publish(control::State::Failed,false);warn!("[wifi] state=failed reason=radio_init"); return; }
+        Err(_) => { control::publish(control::State::Failed,false);warn!("[wifi] state=failed reason=radio_init"); crate::storage::request::disable();return; }
     };
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
     // A fresh stack per session; Interface is Copy in esp-radio 0.18.
@@ -77,6 +72,7 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
                     true
                 }
                 station::Exit::ManualAp => {return_to_station=true;true},
+                station::Exit::SaveSettings => true,
                 station::Exit::Failed => false,
             },
             None => false,
@@ -84,6 +80,7 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         Mode::AccessPoint => access_point::run(spawner, &mut controller, interfaces.access_point, seed, &mut resources).await,
         Mode::Off => true,
     };
+        if crate::storage::request::commit_ready(){break;}
         if !session_ended {
             control::publish(control::State::Failed,false);
             warn!("[wifi] state=blocked reason=session_failed");
@@ -112,7 +109,8 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
                 let _=crate::storage::request::cancel();
                 control::publish(control::State::OfflineReady,true);
                 info!("[wifi] state=parked ap=false radio_initialized=true flash_allowed=false");
-                loop{if control::wait().await==control::Request::StartAp{break;}}
+                loop{if matches!(control::wait().await,control::Request::StartAp|control::Request::SaveSettings){break;}}
+                if crate::storage::request::commit_ready(){break;}
                 Mode::AccessPoint
             }
             _ => {
@@ -123,8 +121,32 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         };
         info!("[wifi] state=switching target={:?}", current);
     }
-    // Drop deinitializes Wi-Fi; no persistent writes are permitted here.
-    drop(controller);
+    if crate::storage::request::commit_ready(){
+        control::publish(control::State::Stopped,false);
+        crate::runtime::sound::clip_clear();
+        if controller.super_shutdown_for_reset().is_ok(){
+            commit_reset(&mut store).await;
+        }else{
+            crate::storage::request::fail();
+            warn!("[storage] state=failed reason=radio_shutdown");
+        }
+    }else{drop(controller);}
+    crate::storage::request::disable();
 }
  
+async fn commit_reset(store:&mut Option<crate::storage::SettingsStore>){
+    if !crate::runtime::save_safe(){
+        crate::storage::request::fail();
+        warn!("[storage] state=failed reason=active_reminder_or_peripheral");
+        return;
+    }
+    match crate::storage::request::save_after_shutdown(store){
+        Ok(())=>{
+            info!("[storage] state=saved_verified reboot=true");
+            embassy_time::Timer::after(embassy_time::Duration::from_millis(200)).await;
+            esp_hal::system::software_reset();
+        },
+        Err(_)=>warn!("[storage] state=failed reason=flash_commit"),
+    }
+}
 pub mod control;
