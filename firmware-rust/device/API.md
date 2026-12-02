@@ -180,6 +180,94 @@ long filenames, short names, and fragmented files. The canonical WAV
 header parser accepts long 24 kHz mono PCM16 data without allocating the
 whole file; the one-second HTTP upload limit remains unchanged. The PCM
 staging ring handles backpressure, wrap, EOF padding and counts producer
-starvation, NOT hardware DMA underruns. The runtime LCD/SD SPI pin mux
-adapter, continuous I2S DMA consumer, per-alarm file selection and
-persistence still need implementation. No full-length song playback claim.
+starvation, NOT hardware DMA underruns. The offline SD alarm experiment connects this core to shared SPI and
+continuous I2S DMA, as described below. Hardware sound quality and
+memory headroom must be verified before release.
+
+## Offline SD music alarm (experimental, separate persistent reservation)
+
+One explicit music alarm is stored on the FAT32 card in root `SCALARM.TXT`.
+Two UTF-8 lines: `once <JST date converted to Unix epoch seconds>` or
+`daily HH:MM`, followed by the absolute card path of a canonical 24 kHz
+mono signed PCM16 WAV (up to 900 seconds). Use the host preparation tool
+instead of computing epoch manually. Existing legacy WAV assets are under
+`/stackchan/`; encrypted legacy library labels are not decoded or guessed.
+The native ringing screen displays HH:MM, the file basename, and Stop.
+ASCII and supported kana are rendered; other missing glyphs show '?'.
+Long names are clipped to the screen width.
+
+Power off the CoreS3 before removing the card. On kmac, inspect the exact
+mounted FAT32 root using lsblk/findmnt and use:
+```bash
+python3 firmware-rust/device/prepare-sd-alarm.py --sd-root /path/to/card --list
+python3 firmware-rust/device/prepare-sd-alarm.py --sd-root /path/to/card --file 'music/song.wav' --at 07:10
+# The previous command is a dry run. Add --yes only after checking file/time.
+```
+By default this selects the next occurrence once; `--date YYYY-MM-DD`
+fixes the date, `--daily` is explicit recurrence. A different existing
+manifest requires --replace and is backed up. Eject safely and reinsert
+before boot. No partition changes, vault decryption, SD formatting, or
+file renaming. The manifest persists when the card is present at boot;
+without the card at boot, it cannot be restored. If the manifest loads
+but WAV is invalid/unreadable, the alarm uses the built-in melody.
+A once alarm already due when booting is not replayed. Stop dismisses
+the occurrence; cancel-all disarms until restart (delete/replace the
+manifest on a PC for permanent cancellation). Existing RAM/Flash
+reminders remain distinct and use built-in tones.
+
+GET /api/sd-alarm and MCP sd_alarm_status read state, next_due_ms,
+filename, media_valid and producer_starvations. The SD alarm is not
+part of the old eight-slot reservation list. The firmware does not
+modify the SD manifest over MCP, USB or HTTP. AP is only needed to
+query it, not to run the alarm.
+
+The LCD task is sole runtime SPI owner. Before every sector, LCD CS and
+SD CS go high, GPIO35 output is disabled and MISO enabled; after card
+release clocks, restore display bus frequency and DC. The I2S task
+keeps one 16,368-byte circular DMA transfer, produces silence when idle,
+and consumes 8 KiB of mono staging PCM. Stop and EOF can leave up to
+a DMA buffer (~171 ms) of already queued sound; actual tail and
+underruns must be measured. This changes idle power use and the LCD
+BSP; require four-profile build, real shared-pin/SPI checks, sound
+test, reboot/RTC test and physical stop before flashing for daily use.
+No hardware success is claimed from source tests.
+
+
+## Onboard music alarm (no card removal)
+
+The SD card remains read-only and installed in CoreS3. The catalogue covers
+root, /stackchan, /music, up to 48 validated canonical WAVs; scan is bounded
+and marked partial when limited. An encrypted legacy library label is NOT
+decoded; use actual names and 10-second on-device audition. Catalogue IDs
+are boot-local; save uses the exact path, never just a numeric ID.
+
+- GET /api/sd/files/0 (pages of four, follow next).
+- POST /api/sd/preview/{index} (up to ten seconds, no schedule change).
+- POST /api/reminders/stop-ringing (stop audition/ringing).
+- POST /api/sd-alarm/save (UTF-8 two-line manifest text, max 300 bytes,
+  future once epoch seconds or daily HH:MM and exact path).
+- POST /api/sd-alarm/disable (persist disabled, reboot).
+- GET /api/sd-alarm (verify source=flash, Armed, exact path, next_due_ms,
+  media_valid=true, rtc_persisted=true, persistent=true after reboot).
+
+Web Audio tab and MCP sd_files, sd_preview, sd_alarm_create, sd_alarm_status,
+sd_alarm_disable implement these operations. AP token/Origin rules apply.
+Save requires verified RTC, dedicated scsettings partition, no active timers
+or playback, no staged Wi-Fi edit, at least 60 seconds before occurrence.
+Save acceptance is NOT persistence: controlled radio shutdown, checked
+two-slot flash write and software reset follow. Reconnect AP after restart
+and verify; never retry an ambiguous commit automatically.
+
+SCS6 settings extend SCS5 from 640 to 960 bytes, decode SCS2–SCS5, and use
+the existing two 4 KiB slots with generation and CRC. Explicit flash
+settings override an optional SCALARM.TXT; disable overrides it too. Without
+a provisioned partition, catalogue and audition work but save refuses.
+The existing update-cores3.sh accepts explicit --provision-settings:
+only exact verified legacy partition table and erased 8 KiB at 0xFF9000 are
+eligible; already provisioned layout is preserved. This flag is NOT
+implicit. Requires full backup, identity/security checks and full readback,
+and user approval of the partition-table change. No NVS/vault/SD writes.
+Without SD at reboot a flash-configured alarm falls back to built-in tone.
+The older PC-mounted manifest method is optional, not required.
+
+Existing provisioned settings at 0xFF0000 remain supported and are never relocated automatically. New provisioning at 0xFF9000 preserves the occupied 0xFF0000–0xFF8FFF region observed on the physical unit. An erased range is not proof that legacy firmware never uses it; review legacy reservations before approving provisioning. Full backup and readback remain mandatory.

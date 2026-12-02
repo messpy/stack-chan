@@ -92,6 +92,56 @@ impl Volume {
             cluster=self.next(io,cluster)?.ok_or(Error::Address)?;
         }
     }
+    /// Enumerate actual WAV basenames, with validated LFN checksum. No writes,
+    /// no recursion or traversal, bounded sectors per requested directory.
+    /// Returns true for complete scan, false for visitor/budget truncation.
+    pub fn visit_wavs(&self,io:&mut impl Blocks,directory:&str,mut visit:impl FnMut(&str,File)->bool)->Result<bool,Error>{
+        let mut cluster=if directory=="/"{self.root}else{
+            if !matches!(directory,"/stackchan"|"/music"){return Err(Error::Address)}
+            let (file,dir)=self.lookup(io,self.root,&directory[1..])?;
+            if !dir{return Err(Error::Address)}file.first
+        };
+        let mut b=[0;512];let mut lfn=[0xffffu16;260];let mut seq=0u8;let mut checksum=0u8;let mut complete=false;
+        let mut budget=128u32;
+        loop{
+            for offset in 0..self.spc{
+                if budget==0{return Ok(false)}budget-=1;io.read(self.sector(cluster,offset)?,&mut b)?;
+                for e in b.chunks_exact(32){
+                    if e[0]==0{return Ok(true)}
+                    if e[0]==0xe5{seq=0;complete=false;continue}
+                    if e[11]==0x0f{
+                        let n=e[0]&0x1f;
+                        if e[0]&0x40!=0{lfn.fill(0xffff);seq=n;checksum=e[13];complete=false;}
+                        if n==0||n>20||n!=seq||e[13]!=checksum||e[12]!=0||le16(e,26)!=0{seq=0;complete=false;continue}
+                        for (i,p) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate(){lfn[(usize::from(n)-1)*13+i]=le16(e,p)}
+                        seq-=1;complete=seq==0;continue
+                    }
+                    let sum=e[..11].iter().fold(0u8,|s,&v|s.rotate_right(1).wrapping_add(v));
+                    let long=complete&&sum==checksum;seq=0;complete=false;
+                    if e[11]&0x18!=0{continue}
+                    let mut name=[0u8;120];let mut n=0;
+                    if long{
+                        let len=lfn.iter().position(|&v|v==0||v==0xffff).unwrap_or(lfn.len());
+                        let mut valid=true;
+                        for c in char::decode_utf16(lfn[..len].iter().copied()){
+                            let Ok(c)=c else{valid=false;break};let mut tmp=[0;4];let t=c.encode_utf8(&mut tmp);
+                            if n+t.len()>name.len(){valid=false;break}name[n..n+t.len()].copy_from_slice(t.as_bytes());n+=t.len();
+                        }
+                        if !valid{continue}
+                    }else{
+                        let stem=e[..8].iter().rposition(|&v|v!=b' ').map_or(0,|i|i+1);let ext=e[8..11].iter().rposition(|&v|v!=b' ').map_or(0,|i|i+1);
+                        name[..stem].copy_from_slice(&e[..stem]);n=stem;
+                        if ext>0{name[n]=b'.';n+=1;name[n..n+ext].copy_from_slice(&e[8..8+ext]);n+=ext;}
+                    }
+                    let Ok(name)=core::str::from_utf8(&name[..n])else{continue};
+                    if !name.get(name.len().saturating_sub(4)..).is_some_and(|v|v.eq_ignore_ascii_case(".wav"))||name.chars().any(|c|c.is_control()||c=='/'||c=='\\'){continue}
+                    let first=(u32::from(le16(e,20))<<16|u32::from(le16(e,26)))&0x0fff_ffff;let size=le32(e,28);
+                    if size>=46&&self.valid(first)&&!visit(name,File{first,size}){return Ok(false)}
+                }
+            }
+            match self.next(io,cluster)?{Some(next)=>cluster=next,None=>return Ok(true)}
+        }
+    }
     pub fn reader(&self,file:File)->Result<Reader,Error>{
         if file.size>0&&(!self.valid(file.first)||u64::from(file.size)>u64::from(self.clusters)*u64::from(self.spc)*512){return Err(Error::Address)}
         Ok(Reader{volume:*self,cluster:file.first,sector:0,remaining:file.size,visited:1})
@@ -135,6 +185,10 @@ impl Reader {
         assert_eq!(r.read(&mut i,&mut b),Ok(88));assert_eq!(b[0],23);
         assert_eq!(r.read(&mut i,&mut b),Ok(0));
         assert!(v.open(&mut i,"../alarm.wav").is_err());
+    }
+    #[test]fn enumerate_actual_wav(){
+        let mut i=Image{bad_chain:false};let v=Volume::mount(&mut i).unwrap();let mut found=0;
+        assert_eq!(v.visit_wavs(&mut i,"/",|name,file|{assert_eq!(name,"ALARM.WAV");assert_eq!(file.size,600);found+=1;true}),Ok(true));assert_eq!(found,1);
     }
     #[test]fn corrupt_chain_stops(){
         let mut i=Image{bad_chain:true};let v=Volume::mount(&mut i).unwrap();let f=v.open(&mut i,"ALARM.WAV").unwrap();

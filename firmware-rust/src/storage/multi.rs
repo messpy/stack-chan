@@ -3,7 +3,8 @@ use super::{crc32, FlashIo, StorageError, WifiProfile};
 use crate::network::profiles::{Profiles, MAX_PROFILES};
 
 pub const LEGACY_LEN:usize=500;
-pub const LEN: usize = 640;
+pub const LEN: usize = 960;
+use crate::apps::reminder::sd_alarm::{Setting as SdSetting,Config as SdConfig};
 use crate::apps::reminder::{Sounds,Tone,SavedAlarm,CAPACITY};
 // Bounded value snapshot; all fields are Copy. No heap or hardware ownership.
 #[derive(Clone, Copy)]
@@ -16,17 +17,18 @@ pub struct Settings {
     pub alarms:[Option<SavedAlarm>;CAPACITY],
     pub wifi_configured:bool,
     pub appearance:crate::power::idle::Appearance,
+    pub sd_alarm:SdSetting,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), alarms:[None;CAPACITY],wifi_configured:false,appearance:crate::power::idle::Appearance::defaults() }
+        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), alarms:[None;CAPACITY],wifi_configured:false,appearance:crate::power::idle::Appearance::defaults(),sd_alarm:SdSetting::Manifest }
     }
 }
 impl Settings {
     pub fn encode(&self) -> Result<[u8; LEN], StorageError> {
         if self.volume > 100 || self.brightness > 100 || !self.appearance.valid() { return Err(StorageError::Invalid); }
         let mut b = [0; LEN];
-        b[..4].copy_from_slice(b"SCS5");
+        b[..4].copy_from_slice(b"SCS6");
         b[4..8].copy_from_slice(&self.generation.to_le_bytes());
         b[8] = self.volume;
         b[9] = self.brightness;
@@ -48,18 +50,27 @@ impl Settings {
         b[608..612].copy_from_slice(&self.appearance.drowsy_seconds.to_le_bytes());
         b[612..616].copy_from_slice(&self.appearance.sleep_seconds.to_le_bytes());
         b[616]=u8::from(self.appearance.status_bar);
-        let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
+        match self.sd_alarm{
+            SdSetting::Manifest=>{},
+            SdSetting::Disabled=>b[640]=1,
+            SdSetting::Configured(config)=>{
+                b[640]=2;let mut encoded=[0;300];let n=config.encode(&mut encoded).map_err(|_|StorageError::Invalid)?;
+                b[641..643].copy_from_slice(&(n as u16).to_le_bytes());b[643..643+n].copy_from_slice(&encoded[..n]);
+            }
+        }
+        let crc=crc32(&b[..956]);b[956..].copy_from_slice(&crc.to_le_bytes());
         Ok(b)
     }
     pub fn decode(b: &[u8; LEN]) -> Result<Self, StorageError> {
         let legacy=&b[..4]==b"SCS2";
         let valid=if legacy{crc32(&b[..496])==u32::from_le_bytes(b[496..500].try_into().map_err(|_|StorageError::Invalid)?)}
             else if &b[..4]==b"SCS3"{crc32(&b[..508])==u32::from_le_bytes(b[508..512].try_into().map_err(|_|StorageError::Invalid)?)}
+            else if &b[..4]==b"SCS6"{crc32(&b[..956])==u32::from_le_bytes(b[956..960].try_into().map_err(|_|StorageError::Invalid)?)}
             else{matches!(&b[..4],b"SCS4"|b"SCS5")&&crc32(&b[..636])==u32::from_le_bytes(b[636..640].try_into().map_err(|_|StorageError::Invalid)?)};
         if !valid||b[8]>100||b[9]>100||usize::from(b[10])>MAX_PROFILES{return Err(StorageError::Invalid);}
         let mut s = Self { volume:b[8], brightness:b[9], generation:u32::from_le_bytes(b[4..8].try_into().map_err(|_|StorageError::Invalid)?), ..Self::default() };
         if !legacy{s.sounds=Sounds{timer:Tone::from_u8(b[496]).ok_or(StorageError::Invalid)?,alarm:Tone::from_u8(b[497]).ok_or(StorageError::Invalid)?};}
-        if matches!(&b[..4],b"SCS4"|b"SCS5"){
+        if matches!(&b[..4],b"SCS4"|b"SCS5"|b"SCS6"){
             if b[498]>1{return Err(StorageError::Invalid);}s.wifi_configured=b[498]==1;
             for i in 0..CAPACITY{let o=512+i*12;match b[o]{
                 0=>{if b[o+1..o+12].iter().any(|&v|v!=0){return Err(StorageError::Invalid);}},
@@ -67,9 +78,17 @@ impl Settings {
                 _=>return Err(StorageError::Invalid),
             }}
         }else{s.wifi_configured=b[10]>0;}
-        if &b[..4]==b"SCS5"{
+        if matches!(&b[..4],b"SCS5"|b"SCS6"){
             let a=crate::power::idle::Appearance{drowsy_seconds:u32::from_le_bytes(b[608..612].try_into().map_err(|_|StorageError::Invalid)?),sleep_seconds:u32::from_le_bytes(b[612..616].try_into().map_err(|_|StorageError::Invalid)?),status_bar:b[616]==1};
             if b[616]>1||!a.valid(){return Err(StorageError::Invalid);}s.appearance=a;
+        }
+        if &b[..4]==b"SCS6"{
+            let n=u16::from_le_bytes([b[641],b[642]]) as usize;
+            s.sd_alarm=match b[640]{
+                0|1 if n==0=>if b[640]==0{SdSetting::Manifest}else{SdSetting::Disabled},
+                2 if (1..=300).contains(&n)=>SdSetting::Configured(SdConfig::parse(&b[643..643+n]).map_err(|_|StorageError::Invalid)?),
+                _=>return Err(StorageError::Invalid),
+            };
         }
         for i in 0..usize::from(b[10]) {
             let o=11+i*97;
@@ -217,8 +236,17 @@ mod tests {
     #[test] fn appearance_roundtrip_and_scs4_defaults(){
         let mut s=Settings::default();s.appearance=crate::power::idle::Appearance{drowsy_seconds:30,sleep_seconds:90,status_bar:false};
         let mut b=s.encode().unwrap();assert_eq!(Settings::decode(&b).unwrap().appearance,s.appearance);
-        b[..4].copy_from_slice(b"SCS4");b[608..636].fill(0);let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
+        b[..4].copy_from_slice(b"SCS4");b[608..636].fill(0);let crc=crc32(&b[..636]);b[636..640].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(Settings::decode(&b).unwrap().appearance,crate::power::idle::Appearance::defaults());
+    }
+    #[test] fn sd_alarm_persistent_and_old_format(){
+        let mut s=Settings::default();let config=SdConfig::parse("daily 07:10\n/stackchan/スーパーにして.wav\n".as_bytes()).unwrap();
+        s.sd_alarm=SdSetting::Configured(config);
+        let mut store=Store::new(MockFlash::new(),0,2048).unwrap();store.save(s).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().1.sd_alarm,s.sd_alarm);
+        s.sd_alarm=SdSetting::Disabled;store.save(s).unwrap();assert_eq!(store.load().unwrap().unwrap().1.sd_alarm,SdSetting::Disabled);
+        let mut old=s.encode().unwrap();old[..4].copy_from_slice(b"SCS5");let crc=crc32(&old[..636]);old[636..640].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(Settings::decode(&old).unwrap().sd_alarm,SdSetting::Manifest);
     }
     #[test] fn empty_and_full(){
         let mut s=Settings::default();

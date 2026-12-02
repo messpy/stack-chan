@@ -40,7 +40,7 @@ pub fn scroll_drawer(screen:Screen,delta:i32){
 pub fn navigate(screen:Screen){BAR_REVEAL.store(false,Ordering::Relaxed);note_activity();SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage,bar:bool)->bool{
+async fn paint_menu(display:&mut DisplayTy,sd:&mut crate::storage::sd::Service,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage,bar:bool)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
@@ -54,6 +54,7 @@ async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Sc
             }
         }
         if display.blit(0,y as i32,320,2,&buf[..1280]).await.is_err(){return false;}
+        sd.pump(display);
     }
     true
 }
@@ -103,7 +104,7 @@ pub fn toggle_qr()->bool{
 
 // Two full LCD scanlines fit in the existing 1440-byte DMA band buffer.
 // The face task remains the only owner of the display.
-async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<(&WifiQr,Option<&WifiQr>)>) -> bool {
+async fn paint_setup(display: &mut DisplayTy, sd:&mut crate::storage::sd::Service, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<(&WifiQr,Option<&WifiQr>)>) -> bool {
     const WIDTH: usize = 320;
     const ROWS: usize = 2;
     const LEN: usize = WIDTH * ROWS * 2;
@@ -121,6 +122,7 @@ async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr
         if display.blit(0, y as i32, WIDTH as u32, ROWS as u32, &buf[..LEN]).await.is_err() {
             return false;
         }
+        sd.pump(display);
     }
     true
 }
@@ -133,7 +135,7 @@ pub fn request_expression(e:Emotion){note_activity();REQUESTED.store(encode(e),O
 pub fn expression_status()->(Emotion,Option<Emotion>){(decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral),decode(APPLIED.load(Ordering::Relaxed)))}
 
 #[embassy_executor::task]
-pub async fn render(display: &'static mut DisplayTy) {
+pub async fn render(display: &'static mut DisplayTy,mut sd:crate::storage::sd::Service) {
     let started = Instant::now().as_millis();
     let mut motion = Motion::new(0x53434641);
     let mut previous: Option<Pose> = None;
@@ -156,6 +158,7 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut window_start = started;
     let mut report_at = started.saturating_add(30_000);
     loop {
+        sd.pump(display);
         let now = Instant::now().as_millis();
         let ringing=crate::runtime::ringing();
         if ringing&&ring_previous.is_none(){ring_previous=Some(requested_screen());navigate(Screen::Ringing);}
@@ -194,7 +197,7 @@ pub async fn render(display: &'static mut DisplayTy) {
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 menu_drawn=None;
                 APPLIED.store(255, Ordering::Relaxed);
-                if paint_setup(display, &mut buf, Some((&wifi,browser.as_ref()))).await && control::state()==control::State::Ap {
+                if paint_setup(display, &mut sd, &mut buf, Some((&wifi,browser.as_ref()))).await && control::state()==control::State::Ap {
                     qr_window.drawn(Instant::now().as_millis());
                     QR_VISIBLE.store(true,Ordering::Relaxed);
                     info!("[wifi] qr=shown wifi=true browser={} duration_ms={}", browser.is_some(), QR_DISPLAY_MS);
@@ -216,7 +219,7 @@ pub async fn render(display: &'static mut DisplayTy) {
                 continue;
             }
             QR_VISIBLE.store(false,Ordering::Relaxed);
-            if !paint_setup(display, &mut buf, None).await {
+            if !paint_setup(display, &mut sd, &mut buf, None).await {
                 qr_window.failed();
                 error!("[wifi] qr=clear_failed reason=lcd");
                 Timer::after(Duration::from_millis(500)).await;
@@ -242,7 +245,7 @@ pub async fn render(display: &'static mut DisplayTy) {
             if menu_drawn!=Some(key){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage,bar).await{
+                if !paint_menu(display,&mut sd,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage,bar).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;
@@ -261,7 +264,7 @@ pub async fn render(display: &'static mut DisplayTy) {
                 Timer::after(Duration::from_millis(100)).await;continue;
             }
             if screen!=Screen::Face{
-                Timer::after(Duration::from_millis(100)).await;
+                Timer::after(Duration::from_millis(if ringing{3}else{100})).await;
                 continue;
             }
         }
@@ -277,6 +280,7 @@ pub async fn render(display: &'static mut DisplayTy) {
                         ok = false;
                         break 'tiles;
                     }
+                    sd.pump(display);
                     row += rows;
                 }
             }

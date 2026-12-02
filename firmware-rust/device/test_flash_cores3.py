@@ -47,16 +47,29 @@ class FlashPlanTests(unittest.TestCase):
         rows=b"".join(struct.pack("<HBBII16sI",0x50aa,k,s,o,n,name.encode(),f)
                       for name,k,s,o,n,f in LEGACY_CORES3)
         data[0x8000:0x8000+len(rows)]=rows
+        data[0xff0000:0xff9000]=b'\x00'*0x9000
         table=flash.settings_table(data)
         self.assertEqual(table[:len(rows)],rows)
         self.assertEqual(partition_table(table,len(data))[-1]["offset"],SETTINGS_ENTRY[3])
-        data[0xff0000]=0
+        self.assertEqual(SETTINGS_ENTRY[3],0xff9000)
+        data[SETTINGS_ENTRY[3]+0x1000]=0
         with self.assertRaisesRegex(ValueError,"not erased"):
             flash.settings_table(data)
-        data[0xff0000]=0xff
+        data[SETTINGS_ENTRY[3]+0x1000]=0xff
         data[0x8000:0x9000]=table
         self.assertIsNone(flash.settings_table(data))
         self.assertEqual(flash.select_app(data,797056)["offset"],0x10000)
+
+    def test_existing_old_settings_layout_is_not_relocated(self):
+        from backup_check import LEGACY_CORES3, OLD_SETTINGS_ENTRY, partition_table
+        data=bytearray(b"\xff"*flash.CAPACITY)
+        data[0]=data[0x10000]=0xe9
+        rows=b"".join(struct.pack("<HBBII16sI",0x50aa,k,s,o,n,name.encode(),f)
+                      for name,k,s,o,n,f in LEGACY_CORES3+(OLD_SETTINGS_ENTRY,))
+        data[0x8000:0x8000+len(rows)]=rows
+        data[OLD_SETTINGS_ENTRY[3]]=0
+        self.assertIsNone(flash.settings_table(data))
+        self.assertEqual(partition_table(data[0x8000:0x9000],len(data))[-1]["offset"],0xff0000)
 
     def test_active_ota_refused(self):
         with self.assertRaisesRegex(ValueError, "nonempty OTA"):

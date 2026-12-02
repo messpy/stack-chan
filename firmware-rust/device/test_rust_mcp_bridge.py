@@ -41,6 +41,22 @@ class BridgeTests(unittest.TestCase):
             ("sound_select",{"name":"song.wav"})]:
             with self.assertRaises(ValueError):bridge.tools_call(d,name,args)
         self.assertFalse(any(method=="POST" for method,_ in d.calls))
+    def test_music_alarm_uses_actual_file_and_does_not_claim_persistence(self):
+        class SdDevice(Device):
+            def call(self,path,method="GET",body=None):
+                self.calls.append((method,path))
+                if path=="/api/clock":return {"epoch":self.epoch,"rtc_persisted":True}
+                if path=="/api/sd/files/0":return {"items":[{"path":"/stackchan/song.wav","index":0}],"next":None}
+                if path=="/api/sd-alarm":return {"source":"none"}
+                if path=="/api/sd-alarm/save":
+                    self.body=body;return {"accepted":True,"persistent":False}
+                raise AssertionError(path)
+        d=SdDevice();when="2026-12-03T07:10:00+09:00"
+        with self.assertRaises(ValueError):bridge.tools_call(d,"sd_alarm_create",{"when":when,"file":"/guess.wav"})
+        self.assertFalse(any(method=="POST" for method,_ in d.calls))
+        result=bridge.tools_call(d,"sd_alarm_create",{"when":when,"file":"/stackchan/song.wav"})
+        self.assertTrue(result["accepted"]);self.assertFalse(result["persistent"])
+        self.assertEqual(d.body,"once "+str(int(dt.datetime.fromisoformat(when).timestamp()))+"\n/stackchan/song.wav\n")
     def test_jsonrpc_and_clock(self):
         d=Device()
         result=bridge.rpc(d,{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"clock_now","arguments":{}}})

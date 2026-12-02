@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
+from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY, OLD_SETTINGS_ENTRY
 from check_boot import validate as validate_boot, validate_late_capture
 
 ROOT = Path(__file__).resolve().parent
@@ -71,7 +71,7 @@ def settings_table(flash):
     sector=flash[0x8000:0x9000]
     entries=partition_table(sector,len(flash))
     rows=tuple((e["label"],e["type"],e["subtype"],e["offset"],e["size"],e["flags"]) for e in entries)
-    if rows==LEGACY_CORES3+(SETTINGS_ENTRY,):
+    if rows in (LEGACY_CORES3+(SETTINGS_ENTRY,), LEGACY_CORES3+(OLD_SETTINGS_ENTRY,)):
         return None
     require(rows==LEGACY_CORES3 and sector[160:]==b"\xff"*(4096-160), "unsupported provisioning layout")
     name,kind,sub,base,size,flags=SETTINGS_ENTRY
@@ -243,7 +243,7 @@ class Session:
         require(macs(log) == {self.mac}, "write chip MAC not confirmed")
         log = self.esp(prefix+"readback", "read-flash", "0", "ALL", self.run / (prefix+"after.bin"))
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
-        return (self.run / "after.bin").read_bytes()
+        return (self.run / (prefix+"after.bin")).read_bytes()
 
     def boot(self):
         self.step = "boot_log"
@@ -327,7 +327,7 @@ class Session:
             "backup_sha256": hashlib.sha256(before).hexdigest(),
         }, indent=2) + "\n")
         table=settings_table(before) if self.args.provision_settings else None
-        if table is not None: print("[INFO] Settings provisioning plan: append 8 KiB at 0xff0000; existing entries unchanged")
+        if table is not None: print(f"[INFO] Settings provisioning plan: append 8 KiB at {SETTINGS_ENTRY[3]:#x}; existing entries unchanged")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write; press RST to resume original")
             return

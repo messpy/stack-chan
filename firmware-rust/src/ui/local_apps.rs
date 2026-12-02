@@ -7,8 +7,8 @@ pub enum Action{TimerPreset(u16),TimerAdjust(i16),TimerStart,TimerCancel,AlarmHo
 pub struct Draft{pub seconds:u16,pub hour:u8,pub minute:u8,pub daily:bool}
 impl Draft{pub const fn new()->Self{Self{seconds:180,hour:7,minute:0,daily:true}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct View{pub clock_parts:crate::system::rtc::Parts,pub clock_field:u8,pub clock_result:u8,pub rtc_state:u8,pub ir_state:u8,pub ir_count:usize,pub head_state:u8,pub draft:Draft,pub phase:Phase,pub remaining:u32,pub alarm:AlarmPhase,pub armed_hour:u8,pub armed_minute:u8,pub armed_daily:bool,pub selected:Option<Row>,pub count:u8,pub sounds:Sounds,pub appearance:crate::power::idle::Appearance,pub storage_state:u8,pub clock_ready:bool,pub ring_clock:Option<(u8,u8)>,pub volume:u8,pub speaker:bool}
-impl Default for View{fn default()->Self{Self{clock_parts:crate::system::rtc::Parts::initial(),clock_field:0,clock_result:0,rtc_state:0,ir_state:0,ir_count:0,head_state:0,draft:Draft::new(),phase:Phase::Idle,remaining:0,alarm:AlarmPhase::Idle,armed_hour:7,armed_minute:0,armed_daily:true,selected:None,count:0,sounds:Sounds::new(),appearance:crate::power::idle::Appearance::defaults(),storage_state:0,clock_ready:false,ring_clock:None,volume:30,speaker:false}}}
+pub struct View{pub clock_parts:crate::system::rtc::Parts,pub clock_field:u8,pub clock_result:u8,pub rtc_state:u8,pub ir_state:u8,pub ir_count:usize,pub head_state:u8,pub draft:Draft,pub phase:Phase,pub remaining:u32,pub alarm:AlarmPhase,pub armed_hour:u8,pub armed_minute:u8,pub armed_daily:bool,pub selected:Option<Row>,pub count:u8,pub sounds:Sounds,pub appearance:crate::power::idle::Appearance,pub storage_state:u8,pub clock_ready:bool,pub ring_clock:Option<(u8,u8)>,pub sd_alarm_name:Option<crate::apps::reminder::sd_alarm::Name>,pub sd_alarm_fallback:bool,pub sd_preview:bool,pub volume:u8,pub speaker:bool}
+impl Default for View{fn default()->Self{Self{clock_parts:crate::system::rtc::Parts::initial(),clock_field:0,clock_result:0,rtc_state:0,ir_state:0,ir_count:0,head_state:0,draft:Draft::new(),phase:Phase::Idle,remaining:0,alarm:AlarmPhase::Idle,armed_hour:7,armed_minute:0,armed_daily:true,selected:None,count:0,sounds:Sounds::new(),appearance:crate::power::idle::Appearance::defaults(),storage_state:0,clock_ready:false,ring_clock:None,sd_alarm_name:None,sd_alarm_fallback:false,sd_preview:false,volume:30,speaker:false}}}
 pub fn is_local(s:Screen)->bool{matches!(s,Screen::Timer|Screen::Alarm|Screen::Reservations|Screen::Settings|Screen::Volume|Screen::Appearance|Screen::Ir|Screen::Head|Screen::ClockSetup|Screen::Ringing|Screen::Appearance)}
 #[derive(Clone,Copy)]
 struct Button{x:u16,y:u16,w:u16,h:u16,label:&'static str,action:MenuAction}
@@ -50,7 +50,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     let dark=matches!(s,Screen::Settings|Screen::Volume|Screen::Appearance);
     let bar=if dark{40}else{44};
     if y<bar{
-        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Appearance=>"画面・スリープ",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",Screen::Ringing=>if v.alarm==AlarmPhase::Ringing{"アラーム"}else{"タイマー終了"},_=>"音量"};
+        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Appearance=>"画面・スリープ",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",Screen::Ringing=>if v.sd_preview{"試聴"}else if v.alarm==AlarmPhase::Ringing{"アラーム"}else{"タイマー終了"},_=>"音量"};
         return Some(if (s!=Screen::Ringing&&icons::pixel(Icon::Back,i32::from(x)-22,i32::from(y)-22)==Some(true))||font::pixel(title,x,y,48,14,12){TEXT}else{SURFACE});
     }
     for &b in buttons(s){
@@ -101,10 +101,14 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     if s==Screen::Ringing{
         let alarm=v.alarm==AlarmPhase::Ringing;
         let timer=v.phase==Phase::Ringing;
-        let time=if alarm{Some((v.armed_hour,v.armed_minute))}else{v.ring_clock};
+        let time=if v.sd_preview{None}else if alarm{Some((v.armed_hour,v.armed_minute))}else{v.ring_clock};
         let clock=time.map_or(*b"--:--",|(h,m)|digits(u32::from(h),u32::from(m)));
         let clock=core::str::from_utf8(&clock).unwrap_or("--:--");
-        let alarm_name=match v.sounds.alarm{Tone::Standard=>"アラーム: 内蔵 標準",Tone::Low=>"アラーム: 内蔵 低音",Tone::High=>"アラーム: 内蔵 高音"};
+        let alarm_name=if v.sd_alarm_fallback{"アラーム: 内蔵音に切替"}else if let Some(ref name)=v.sd_alarm_name{name.as_str()}else{match v.sounds.alarm{Tone::Standard=>"アラーム: 内蔵 標準",Tone::Low=>"アラーム: 内蔵 低音",Tone::High=>"アラーム: 内蔵 高音"}};
+        // Limit to the visible screen width without splitting UTF-8.
+        let mut end=0;let mut width=0u16;
+        for (i,ch) in alarm_name.char_indices(){let mut tmp=[0;4];let n=font::width(ch.encode_utf8(&mut tmp),12);if width.saturating_add(n)>300{break;}width+=n;end=i+ch.len_utf8();}
+        let alarm_name=&alarm_name[..end];
         let timer_name=match v.sounds.timer{Tone::Standard=>"タイマー: 内蔵 標準",Tone::Low=>"タイマー: 内蔵 低音",Tone::High=>"タイマー: 内蔵 高音"};
         let text=centered(clock,x,y,160,46,24)
             || (alarm&&centered(alarm_name,x,y,160,82,12))

@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Events(u32), JobCamera, JobPrompt, JobStatus(u32), JobAnswer(u32), JobFrame(u32), JobCancel(u32), JobRelease(u32), Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Events(u32), JobCamera, JobPrompt, JobStatus(u32), JobAnswer(u32), JobFrame(u32), JobCancel(u32), JobRelease(u32), Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, SdAlarmStatus, SdFiles(usize), SdPreview(usize), SdAlarmSave, SdAlarmDisable, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -80,7 +80,10 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
 
     let bounded_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove" | "/api/ai/text" | "/api/v1/jobs/prompt");
     let audio_body=method=="POST"&&path.starts_with("/api/audio/chunk/");
-    if audio_body{
+    if method=="POST"&&path=="/api/sd-alarm/save"{
+        core::str::from_utf8(body).map_err(|_|Reject::BadRequest)?;
+        if origin!=Some(ORIGIN)||length!=Some(body.len())||body.is_empty()||body.len()>300{return Err(Reject::BadRequest);}
+    }else if audio_body{
         if origin!=Some(ORIGIN)||length!=Some(body.len())||body.is_empty()||body.len()>MAX_AUDIO_CHUNK{return Err(Reject::BadRequest);}
     }else if bounded_body {
         core::str::from_utf8(body).map_err(|_|Reject::BadRequest)?;
@@ -159,6 +162,20 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
             }else{match rest{"play"=>Route::AudioPlay,"stop"=>Route::AudioStop,_=>return Err(Reject::NotFound)}}
         },
         ("GET","/api/reminders")=>Route::ReminderList,
+        ("GET","/api/sd-alarm")=>Route::SdAlarmStatus,
+        ("GET","/api/sd/files")=>Route::SdFiles(0),
+        ("GET",p) if p.starts_with("/api/sd/files/")=>{
+            let offset=p[14..].parse::<usize>().map_err(|_|Reject::BadRequest)?;
+            if offset>48{return Err(Reject::BadRequest)}Route::SdFiles(offset)
+        },
+        ("POST",p) if p.starts_with("/api/sd/preview/")=>{
+            if origin!=Some(ORIGIN){return Err(Reject::Forbidden)}
+            let index=p[16..].parse::<usize>().map_err(|_|Reject::BadRequest)?;
+            if index>=48{return Err(Reject::BadRequest)}Route::SdPreview(index)
+        },
+        ("POST","/api/sd-alarm/save")=>Route::SdAlarmSave,
+        ("POST","/api/sd-alarm/disable") if origin==Some(ORIGIN)=>Route::SdAlarmDisable,
+        ("POST","/api/sd-alarm/disable")=>return Err(Reject::Forbidden),
         ("GET","/api/reminders/sounds")=>Route::ReminderSounds,
         ("POST",p) if p.starts_with("/api/reminders/")=>{
             use crate::apps::reminder::{Kind,Tone};
@@ -234,6 +251,16 @@ mod tests {
     use super::*;
     const KEY: &str = "0123456789abcdef0123456789abcdef";
 
+    #[test] fn sd_routes_auth_and_origin(){
+        let req=b"GET /api/sd/files/4 HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n";
+        assert_eq!(route(req,KEY),Ok(Route::SdFiles(4)));
+        assert_eq!(route(req,"ffffffffffffffffffffffffffffffff"),Err(Reject::Unauthorized));
+        let req=b"POST /api/sd/preview/3 HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n";
+        assert_eq!(route(req,KEY),Ok(Route::SdPreview(3)));
+        assert_eq!(route(b"POST /api/sd-alarm/disable HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
+        let req=b"POST /api/sd-alarm/save HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 22\r\n\r\ndaily 07:10\n/song.wav\n";
+        assert_eq!(route(req,KEY),Ok(Route::SdAlarmSave));
+    }
     #[test] fn ai_text_auth_origin_and_bound() {
         let req=b"POST /api/ai/text HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 5\r\n\r\nhello";
         assert_eq!(route(req,KEY),Ok(Route::AiText));

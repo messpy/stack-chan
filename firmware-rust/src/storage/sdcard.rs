@@ -5,6 +5,7 @@ pub trait Spi {
     fn select(&mut self, active: bool) -> Result<(), Error>;
     fn transfer(&mut self, byte: u8) -> Result<u8, Error>;
     fn delay_ms(&mut self, ms: u32);
+    fn transfer_bytes(&mut self, bytes:&mut [u8])->Result<(),Error>{for b in bytes{*b=self.transfer(*b)?;}Ok(())}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Addressing { Byte, Block }
@@ -93,7 +94,7 @@ impl Card {
                 match s.transfer(0xff)?{0xfe=>{token=true;break},0xff=>{},_=>return Err(Error::Response)}
             }
             if !token{return Err(Error::Timeout)}
-            for b in out.iter_mut(){*b=s.transfer(0xff)?;}
+            out.fill(0xff);s.transfer_bytes(out)?;
             let crc=u16::from_be_bytes([s.transfer(0xff)?,s.transfer(0xff)?]);
             if data_crc(out)!=crc{return Err(Error::Crc)} Ok(())
         })

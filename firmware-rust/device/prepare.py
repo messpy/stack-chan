@@ -86,8 +86,31 @@ def main():
     # The reference BSP enables torque during probe. Our opted-in profile only
     # probes at boot; a deliberate command sets the goal and requests torque.
     bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
-    # One-shot DMA for up to one second of stereo PCM (96,000 bytes).
-    bsp_text = replace_once(bsp_text, "esp_hal::dma_descriptors!(0, 32768)", "esp_hal::dma_descriptors!(0, 96000)")
+    # The LCD owner also owns GPIO35. SD reads use that owner's SPI bus only
+    # between completed display DMA transfers. No stolen/reborrowed runtime pins.
+    bsp_text = replace_once(bsp_text,
+        "Ili9342Dma<SpiDmaBus<'static, Async>, Output<'static>, Output<'static>, LcdRstTy>",
+        "Ili9342Dma<SpiDmaBus<'static, Async>, esp_hal::gpio::Flex<'static>, Output<'static>, LcdRstTy>")
+    bsp_text = replace_once(bsp_text,
+        "    let spi_bus = Spi::new(\n        spi2,",
+        "    let mut dc = esp_hal::gpio::Flex::new(dc);\n    dc.apply_output_config(&OutputConfig::default());\n    dc.set_low();\n    let miso = dc.peripheral_input();\n    let spi_bus = Spi::new(\n        spi2,")
+    bsp_text = replace_once(bsp_text,
+        "    .with_mosi(mosi)\n    .with_dma(dma)",
+        "    .with_mosi(mosi)\n    .with_miso(miso)\n    .with_dma(dma)")
+    bsp_text = replace_once(bsp_text,
+        "    let dc = Output::new(dc, Level::Low, OutputConfig::default());",
+        "    dc.set_input_enable(false);\n    dc.set_output_enable(true);")
+    bsp_text = replace_once(bsp_text,
+        "        self.0.blit(x as u16, y as u16, w as u16, h as u16, pixels).await",
+        "        if SHARED_SPI_FAULT.load(core::sync::atomic::Ordering::Relaxed) { return Err(m5drivers_rs::Ili9342DmaError::Spi(embedded_hal::spi::ErrorKind::Other)); }\n        self.0.blit(x as u16, y as u16, w as u16, h as u16, pixels).await")
+    bsp_text = replace_once(bsp_text,
+        "        self.0.fill_rect(x as u16, y as u16, w as u16, h as u16, color).await",
+        "        if SHARED_SPI_FAULT.load(core::sync::atomic::Ordering::Relaxed) { return Err(m5drivers_rs::Ili9342DmaError::Spi(embedded_hal::spi::ErrorKind::Other)); }\n        self.0.fill_rect(x as u16, y as u16, w as u16, h as u16, color).await")
+    driver = upstream / "m5drivers-rs/src/ili9342_dma.rs"
+    driver.write_text(replace_once(driver.read_text(),
+        "    /// Swap the bus for another type (e.g. blocking → async) keeping panel state.",
+        "    /// Borrow exclusive hardware only between completed LCD transfers.\n    pub fn super_parts_mut(&mut self) -> (&mut BUS, &mut DC, &mut CS) { (&mut self.bus, &mut self.dc, &mut self.cs) }\n\n    /// Swap the bus for another type (e.g. blocking → async) keeping panel state."))
+    # The circular DMA buffer is 16,368 bytes. Keep the original 32 KiB descriptor capacity.
     bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::{initialize, telemetry, CameraSensor};\n')
     shutil.copy2(root / "device/board/gc0308_regs.rs", board / "src/board/gc0308_regs.rs")

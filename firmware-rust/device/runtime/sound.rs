@@ -35,44 +35,83 @@ fn clip_done(data:Vec<u8>,ok:bool){
     let old=critical_section::with(|cs|{let mut c=CLIP.borrow(cs).borrow_mut();if !ap{c.state=ClipState::Empty;c.expected=0;Some(data)}else{c.state=if ok{ClipState::Done}else if c.cancel{ClipState::Ready}else{ClipState::Failed};c.data.replace(data)}});
     drop(old);
 }
-use embassy_time::{Duration,Timer};
+use embassy_time::{Duration,Instant,with_timeout};
 use static_cell::StaticCell;
-use stackchan_super_core::audio::tone::{self,MELODY_BYTES};
+use stackchan_super_core::audio::tone::{self,MELODY_SAMPLES,SAMPLES};
 use crate::board::SpeakerTy;
-use super::{Sound,take_sound,sound_done};
+use super::{Sound,take_sound,sound_done,sound_unavailable,regular_ringing,sd_alarm};
+const DMA_BYTES:usize=16_368; // four full 4092-byte descriptors, ~171 ms of stereo
+const DRAIN_MS:u64=220;
 #[repr(align(4))]
-struct Buffer([u8;MELODY_BYTES]);
+struct Buffer([u8;DMA_BYTES]);
 static PCM:StaticCell<Buffer>=StaticCell::new();
+struct TonePlayback{kind:Sound,volume:u8,offset:usize,drain:Option<u64>}
+struct ClipPlayback{data:Vec<u8>,offset:usize,drain:Option<u64>}
+fn now()->u64{Instant::now().as_millis()}
 #[embassy_executor::task]
-pub async fn audio(mut speaker:SpeakerTy){
-    let pcm=&mut PCM.init_with(||Buffer([0;MELODY_BYTES])).0;
+pub async fn audio(speaker:SpeakerTy){
+    // A single circular DMA transfer for the lifetime of the speaker task.
+    // Silence is fed when idle; no FIFO reset at SD sectors or note boundaries.
+    let pcm=&mut PCM.init_with(||Buffer([0;DMA_BYTES])).0;
+    let Ok(mut dma)=speaker.write_dma_circular_async(&mut pcm[..])else{
+        sound_unavailable();log::error!("[audio] state=failed reason=circular_dma_start");return
+    };
+    let mut tone_play:Option<TonePlayback>=None;
+    let mut clip:Option<ClipPlayback>=None;
     loop{
-        if let Some((kind,volume))=take_sound(){
-            let plan=match kind{Sound::Test=>tone::synthesize(880,volume,pcm),Sound::Reminder(_,t)=>tone::melody(t.frequency(),volume,pcm)};
-            let ok=match plan{Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
-            sound_done(ok);if !ok{log::warn!("[audio] state=failed reason=dma");}
-        }else if !super::ringing(){
-            if let Some(data)=clip_take(){
-                // One contiguous DMA submission. Never reset the TX FIFO between
-                // 60 ms chunks. Allocate before playing; fail rather than stutter
-                // if internal heap cannot fit the complete expanded waveform.
-                let mut ok=false;
-                if let Ok(samples)=wav::pcm(&data){
-                    let mut stereo=Vec::<u8>::new();
-                    let len=samples.len()*2;
-                    if stereo.try_reserve_exact(len).is_ok(){
-                        stereo.resize(len,0);
-                        if stereo.as_ptr() as usize%4==0&&wav::stereo(samples,super::status().volume,&mut stereo).is_ok()
-                            &&!clip_cancelled()&&!super::ringing()&&!crate::storage::request::commit_requested()
-                            &&crate::network::control::state()==crate::network::control::State::Ap{
-                            ok=speaker.write_dma_async(&mut stereo).await.is_ok();
-                        }
-                    }else{log::warn!("[audio] state=failed reason=contiguous_pcm_memory");}
-                }
-                if !ok{log::warn!("[audio] state=clip_not_completed");}
-                clip_done(data,ok);
+        let t=now();
+        let sd_active=sd_alarm::ringing();
+        if let Some(p)=tone_play.as_ref(){
+            let cancelled=sd_active||matches!(p.kind,Sound::Reminder(k,_) if !regular_ringing(k));
+            if cancelled||p.drain.is_some_and(|d|t>=d){
+                tone_play=None;sound_done(!cancelled);
             }
         }
-        Timer::after(Duration::from_millis(20)).await;
+        if let Some(p)=clip.as_ref(){
+            let cancelled=clip_cancelled()||super::ringing()||crate::network::control::state()!=crate::network::control::State::Ap||crate::storage::request::commit_requested();
+            if cancelled||p.drain.is_some_and(|d|t>=d){
+                if cancelled{clip_stop();}
+                let p=clip.take().unwrap();clip_done(p.data,!cancelled);
+            }
+        }
+        if !sd_active&&tone_play.is_none()&&clip.is_none(){
+            if let Some((kind,volume))=take_sound(){tone_play=Some(TonePlayback{kind,volume,offset:0,drain:None});}
+            else if !super::ringing(){
+                if let Some(data)=clip_take(){clip=Some(ClipPlayback{data,offset:0,drain:None});}
+            }
+        }
+        // Fill the ENTIRE completed DMA window. Partial descriptor writes can
+        // return ownership too early; never return a partial descriptor here.
+        let result=with_timeout(Duration::from_millis(250),dma.push_with(|out|{
+            out.fill(0);
+            if out.len()%4!=0{return out.len()}
+            if sd_alarm::audio_fill(out,super::status().volume){return out.len()}
+            if let Some(p)=tone_play.as_mut(){
+                if p.drain.is_none(){
+                    if matches!(p.kind,Sound::Reminder(k,_) if !regular_ringing(k)){p.drain=Some(now());return out.len()}
+                    let (freq,melodic,total)=match p.kind{Sound::Test=>(880,false,SAMPLES),Sound::Reminder(_,t)=>(t.frequency(),true,MELODY_SAMPLES)};
+                    let n=tone::window(freq,p.volume,melodic,p.offset,out).unwrap_or(0);
+                    p.offset+=n;
+                    if p.offset>=total||n==0{p.drain=Some(now().saturating_add(DRAIN_MS));}
+                }
+            }else if let Some(p)=clip.as_mut(){
+                if p.drain.is_none()&&!super::ringing()&&!clip_cancelled(){
+                    if let Ok(samples)=wav::pcm(&p.data){
+                        let n=(samples.len()-p.offset).min(out.len()/2)&!1;
+                        if wav::stereo(&samples[p.offset..p.offset+n],super::status().volume,&mut out[..n*2]).is_ok(){p.offset+=n;}
+                        if p.offset>=samples.len()||n==0{p.drain=Some(now().saturating_add(DRAIN_MS));}
+                    }else{p.drain=Some(now());}
+                }
+            }
+            out.len()
+        })).await;
+        if !matches!(result,Ok(Ok(n)) if n>0){
+            // The pinned HAL overlay stops I2S and its DMA channel before
+            // releasing the buffer. Never continue with stale audio on error.
+            dma.super_stop();
+            if let Some(p)=clip.take(){clip_done(p.data,false);}
+            sound_unavailable();log::error!("[audio] state=failed reason=circular_dma_timeout_or_error");
+            return
+        }
     }
 }
