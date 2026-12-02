@@ -72,6 +72,41 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::AiStatus) => reply(socket,"200 OK",json,
+            "{\"provider\":\"offline\",\"generative\":false,\"xiaozhi\":false,\"gemini\":false,\"ollama\":false,\"stt\":false,\"tts\":false}").await,
+        Ok(Route::AiText) => {
+            use stackchan_super_core::ai::{local_intent,Intent};
+            let prompt=core::str::from_utf8(request).ok().and_then(|r|r.split_once("\r\n\r\n").map(|(_,body)|body));
+            let intent=prompt.ok_or(Error::InvalidInput).and_then(local_intent);
+            let mut dynamic=heapless::String::<256>::new();
+            let (handled,message)=match intent{
+                Ok(Intent::Hello)=>(true,"こんにちは。スタックチャンです。"),
+                Ok(Intent::Time)=>{
+                    if let Some((epoch,offset))=runtime::wall_clock::now(){
+                        let minutes=(epoch as i64/60+i64::from(offset)).rem_euclid(1440);
+                        let _=write!(dynamic,"現在の時刻は{:02}:{:02}です。",minutes/60,minutes%60);
+                        (true,dynamic.as_str())
+                    }else{(true,"時計が未設定です。")}
+                },
+                Ok(Intent::Status)=>{
+                    let s=runtime::status();
+                    let _=write!(dynamic,"タイマー: {:?}、残り{}秒、音量{}。",s.phase,s.remaining,s.volume);
+                    (true,dynamic.as_str())
+                },
+                Ok(Intent::Stop)=>{
+                    runtime::stop_timer();
+                    runtime::local_action(stackchan_super_core::ui::local_apps::Action::StopRinging);
+                    (true,"タイマーと鳴動中のアラームの停止処理を行いました。")
+                },
+                Ok(Intent::Unknown)=>(false,"オフライン定型応答では回答できません。生成AIは未接続です。"),
+                Err(_)=>{reply(socket,"400 Bad Request",json,"{\"error\":\"invalid prompt\"}").await;return;}
+            };
+            // Messages are fixed literals or formatted numbers/enums, never user text.
+            let mut body=heapless::String::<384>::new();
+            if write!(body,"{{\"provider\":\"offline\",\"generative\":false,\"handled\":{},\"reply\":\"{}\"}}",handled,message).is_ok(){
+                reply(socket,"200 OK",json,&body).await;
+            }else{reply(socket,"500 Internal Server Error",json,"{}").await;}
+        }
         Ok(Route::ClockSync(epoch,offset)) => {
             runtime::wall_clock::sync(epoch,offset);
             reply(socket,"200 OK",json,"{\"synced\":true,\"rtc_persisted\":false}").await;
