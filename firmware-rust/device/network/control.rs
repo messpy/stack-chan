@@ -19,6 +19,7 @@ pub(crate) fn publish(state:State,allowed:bool){
 pub fn ap_allowed()->bool{critical_section::with(|cs|CONTROL.borrow(cs).get().allowed)}
 pub fn state()->State{critical_section::with(|cs|CONTROL.borrow(cs).get().state)}
 pub fn toggle_ap()->Outcome{
+    if crate::storage::request::commit_requested(){return Outcome::Busy;}
     critical_section::with(|cs|{
         let cell=CONTROL.borrow(cs);
         let mut control=cell.get();
