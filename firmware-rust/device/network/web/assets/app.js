@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let token="",busy=false,authenticated=false,speaker=false,headReady=false,irReady=false,irStored=false,micReady=false,micCaptured=false;
-let wifiAvailable=false,wifiState="unknown";
+let wifiAvailable=false,wifiState="unknown",wifiCommit=false;
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
@@ -10,6 +10,8 @@ function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
   $("wifiCancel").disabled=busy||!authenticated||!wifiAvailable||wifiState!=="pending";
+  $("wifiConsent").disabled=busy||!authenticated||!wifiCommit||wifiState!=="pending";
+  $("settingsSave").disabled=busy||!authenticated||!wifiCommit||wifiState==="saving"||(wifiState==="pending"&&!$("wifiConsent").checked);
 }
 async function request(path,method="GET",body){
   const headers={"X-Stackchan-Token":token};
@@ -26,7 +28,7 @@ function validWifiSsid(ssid){
 function validWifiPassword(password){return /^[\x20-\x7e]{8,63}$/.test(password);}
 async function wifiStatus(){
   const state=await request("/api/wifi/stage");
-  wifiAvailable=state.available===true&&state.flash_commit_enabled===false;
+  wifiAvailable=state.available===true;wifiCommit=wifiAvailable&&state.flash_commit_enabled===true;
   wifiState=state.state;
   const labels={idle:"変更候補なし",pending:"変更候補あり（RAMのみ・未保存）",saving:"処理中",saved:"既存状態を確認してください",failed:"処理失敗"};
   $("wifiStatus").textContent=wifiAvailable?(labels[wifiState]||"状態不明"):"設定変更機能は利用できません";
@@ -39,7 +41,7 @@ async function wifiAction(path,body){
         if(result.cancelled!==true||result.persistent!==false)throw new Error("unexpected response");
         $("wifiResult").textContent="変更候補を取り消しました";
       }else{
-        if(result.staged!==true||result.persistent!==false||result.flash_commit_enabled!==false)throw new Error("unexpected response");
+        if(result.staged!==true||result.persistent!==false)throw new Error("unexpected response");
         $("wifiResult").textContent="変更候補を受け付けました。未保存・未接続です";
       }
     }catch(error){
@@ -52,7 +54,7 @@ async function wifiAction(path,body){
 function stageWifi(remove){
   if(busy||!authenticated||!wifiAvailable||!["idle","saved","failed"].includes(wifiState))return;
   const ssid=$("wifiSsid").value,password=$("wifiPassword").value;
-  $("wifiPassword").value="";
+  $("wifiPassword").value="";$("wifiConsent").checked=false;
   if(!validWifiSsid(ssid)||(!remove&&!validWifiPassword(password))){
     $("wifiResult").textContent="SSIDまたはパスワードの形式が不正です";return;
   }
@@ -321,3 +323,19 @@ for(const [id,d] of [["jogLeft","left"],["jogRight","right"],["jogUp","up"],["jo
     if(!busy&&authenticated&&headReady&&monitorActive&&(!cameraRunning||(cameraLastFrameAt&&Date.now()-cameraLastFrameAt<=3000)))localAction("/api/head/jog/"+d);
   });
 }
+
+$("wifiConsent").addEventListener("change",wifiControls);
+$("settingsSave").addEventListener("click",()=>{
+  if(!authenticated||busy||!wifiCommit||wifiState==="saving")return;
+  const wifi=wifiState==="pending";
+  if(wifi&&!$("wifiConsent").checked)return;
+  if(!confirm("設定を保存して再起動します。AP接続は切断されます。実行しますか？"))return;
+  return run(async()=>{
+    try{
+      const r=await request(wifi?"/api/settings/save/wifi":"/api/settings/save","POST");
+      if(r.accepted!==true||r.reboot_expected!==true)throw new Error("unexpected response");
+      wifiState="saving";$("wifiConsent").checked=false;
+      $("saveStatus").textContent="保存要求を受け付けました。本体ログと再起動後の設定で確認してください。";
+    }catch(e){if(e.status===409||e.status===503){$("saveStatus").textContent="動作中のタイマー・音声・予約、設定領域を確認してください";}else throw e;}
+  });
+});
