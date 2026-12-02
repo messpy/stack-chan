@@ -11,7 +11,7 @@ pub async fn audio(mut speaker:SpeakerTy){
     let pcm=&mut PCM.init_with(||Buffer([0;BYTES])).0;
     loop{
         if let Some((kind,volume))=take_sound(){
-            let freq=match kind{Sound::Test=>880,Sound::Alarm|Sound::WallAlarm=>1047};
+            let freq=match kind{Sound::Test=>880,Sound::Reminder(_,tone)=>tone.frequency()};
             let ok=match tone::synthesize(freq,volume,pcm){Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
             sound_done(ok);if !ok{log::warn!("[audio] state=failed reason=dma");}
         }
