@@ -37,3 +37,6 @@ Authenticated AP endpoints accept one validated profile change in RAM, expose st
 
 ## Storage recovery and DHCP deadline
 The settings store distinguishes erased from corrupt/unsupported records. It recovers an intact slot after interrupted updates, but refuses to erase if neither slot is valid and any slot is damaged. Host fault-injection tests cover interrupted program, recovery, unchanged writes, and fail-closed behavior. STA now leaves a continuously associated link without DHCP after 30 seconds (15-second notice), allowing the existing next-profile/AP fallback policy. This does not prove radio deinitialization; Flash commit remains disabled. The physical driver and credential protection still require validation.
+
+## Browser Wi-Fi staging UI
+The AP browser now provides SSID/password fields, authenticated staging, cancellation and status polling. It clears the password field on submission and failure, uses POST bodies, never uses browser storage, and warns against real credentials during this prototype. No apply/save action exists; actual Wi-Fi and flash remain unchanged. JavaScript runs only on the phone browser. Host Node tests simulate the browser controls and API responses; hardware verification remains pending.

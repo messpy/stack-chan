@@ -31,6 +31,8 @@ jobs:
           name: stackchan-rust-face-preview
           path: ${{ runner.temp }}/face-preview/*.pgm
           if-no-files-found: error
+      - name: Test AP browser controls
+        run: node --test firmware-rust/device/test_web_ui.cjs
       - name: Validate device evidence helpers
         run: |
           bash -n firmware-rust/device/backup-cores3.sh
