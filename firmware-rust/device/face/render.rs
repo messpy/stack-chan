@@ -12,6 +12,21 @@ use crate::network::{config, control};
 use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS, menu};
 use menu::Screen;
 use stackchan_super_core::power::{IdlePolicy,IdleStage};
+use stackchan_super_core::power::idle::Appearance;
+use core::cell::Cell;
+use critical_section::Mutex;
+static APPEARANCE:Mutex<Cell<Appearance>>=Mutex::new(Cell::new(Appearance::defaults()));
+static IDLE_STAGE:AtomicU8=AtomicU8::new(0);
+static IDLE_MS:AtomicU32=AtomicU32::new(0);
+static BAR_REVEAL:AtomicBool=AtomicBool::new(false);
+pub fn appearance()->Appearance{critical_section::with(|cs|APPEARANCE.borrow(cs).get())}
+pub fn set_appearance(a:Appearance)->Result<(),stackchan_super_core::Error>{
+    if !a.valid(){return Err(stackchan_super_core::Error::InvalidInput);}
+    critical_section::with(|cs|APPEARANCE.borrow(cs).set(a));note_activity();Ok(())
+}
+pub fn idle_status()->(IdleStage,u32){(match IDLE_STAGE.load(Ordering::Relaxed){1=>IdleStage::Drowsy,2=>IdleStage::Deep,_=>IdleStage::Awake},IDLE_MS.load(Ordering::Relaxed))}
+pub fn reveal_bar(){BAR_REVEAL.store(true,Ordering::Relaxed);note_activity();}
+pub fn bar_visible()->bool{appearance().status_bar||BAR_REVEAL.load(Ordering::Relaxed)}
 static ACTIVITY:AtomicU32=AtomicU32::new(0);
 pub fn note_activity(){ACTIVITY.fetch_add(1,Ordering::Relaxed);}
 static SCREEN_REQUEST:AtomicU8=AtomicU8::new(0);
@@ -22,15 +37,16 @@ pub fn scroll_drawer(screen:Screen,delta:i32){
     let next=(i32::from(drawer_scroll())+delta).clamp(0,i32::from(stackchan_super_core::ui::menu::max_scroll(screen))) as u16;
     if next!=drawer_scroll(){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(next,Ordering::Relaxed);}
 }
-pub fn navigate(screen:Screen){note_activity();SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
+pub fn navigate(screen:Screen){BAR_REVEAL.store(false,Ordering::Relaxed);note_activity();SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage)->bool{
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage,bar:bool)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
-                let value=menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker,local).unwrap_or_else(||{
+                let chrome=if screen==Screen::Face&&!bar{None}else{menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker,local)};
+                let value=chrome.unwrap_or_else(||{
                     if if idle==IdleStage::Awake{stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16)}else{stackchan_super_core::power::idle::sleep_pixel(idle,x as u16,(y+row) as u16,0)}{0xffff}else{0}
                 });
                 let i=(row*320+x)*2;
@@ -129,6 +145,8 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut ring_previous:Option<Screen>=None;
     let mut idle=IdlePolicy::default();
     let mut idle_tick=started;
+    let mut reveal_until=0u64;
+    let mut last_reveal=false;
     let mut activity=ACTIVITY.load(Ordering::Relaxed);
     let mut last_mark=None;
     let mut frames = 0u32;
@@ -150,10 +168,19 @@ pub async fn render(display: &'static mut DisplayTy) {
         let mic_busy=matches!(crate::runtime::mic::status().0,crate::runtime::mic::State::Queued|crate::runtime::mic::State::Recording);
         let head_busy=matches!(crate::runtime::head::status().0,crate::runtime::head::State::Queued|crate::runtime::head::State::Commanded);
         let ir_busy=matches!(crate::runtime::ir::status().0,crate::runtime::ir::State::Learning|crate::runtime::ir::State::Sending);
+        let appearance=appearance();
+        let _=idle.configure(appearance);
+        let reveal=BAR_REVEAL.load(Ordering::Relaxed);
+        if reveal&&!last_reveal{reveal_until=now.saturating_add(5000);}
+        if reveal&&now>=reveal_until{BAR_REVEAL.store(false,Ordering::Relaxed);}
+        last_reveal=BAR_REVEAL.load(Ordering::Relaxed);
+        let bar=appearance.status_bar||last_reveal;
         let active=ACTIVITY.load(Ordering::Relaxed);
-        if active!=activity||requested_screen()!=Screen::Face||ringing||wanted||qr_dirty||mic_busy||head_busy||ir_busy||matches!(local_status.sound,crate::runtime::SoundState::Queued|crate::runtime::SoundState::Playing){idle.activity();}else{idle.advance(now.saturating_sub(idle_tick).min(1_800_000) as u32);}
+        if active!=activity||requested_screen()!=Screen::Face||ringing||wanted||qr_dirty||mic_busy||head_busy||ir_busy||crate::runtime::camera::busy()||matches!(crate::runtime::sound::clip_status().0,crate::runtime::sound::ClipState::Playing|crate::runtime::sound::ClipState::Queued)||matches!(local_status.sound,crate::runtime::SoundState::Queued|crate::runtime::SoundState::Playing){idle.activity();}else{idle.advance(now.saturating_sub(idle_tick).min(86_400_000) as u32);}
         activity=active;idle_tick=now;
         let stage=idle.stage();
+        IDLE_STAGE.store(match stage{IdleStage::Awake=>0,IdleStage::Drowsy=>1,IdleStage::Deep=>2},Ordering::Relaxed);
+        IDLE_MS.store(idle.elapsed_ms(),Ordering::Relaxed);
         if wanted&&requested_screen()!=Screen::Face {navigate(Screen::Face);}
         if wanted&&!qr_dirty {
             QR_VISIBLE.store(false,Ordering::Relaxed);
@@ -211,11 +238,11 @@ pub async fn render(display: &'static mut DisplayTy) {
         let view_emotion=if stackchan_super_core::ui::drawer::is_drawer(screen){Some(pose.emotion)}else{None};
         // First face transfer remains measured by the existing boot path.
         if frames>0 {
-            let key=(screen,wifi,status,scroll,speaker,view_emotion,local,stage);
+            let key=(screen,wifi,status,scroll,speaker,view_emotion,local,stage,bar);
             if menu_drawn!=Some(key){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage).await{
+                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage,bar).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;
