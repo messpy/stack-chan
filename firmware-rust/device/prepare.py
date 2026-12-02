@@ -98,7 +98,7 @@ def main():
     shutil.copytree(root / "device/runtime", board / "src/runtime")
     shutil.copytree(root / "device/storage", board / "src/storage")
     mode = generate(board / "src/network/config.rs", source=value if opt=="--wifi-config" else None, fixture=value if opt=="--wifi-fixture" else None)
-    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; local touch/tone/timer; opt-in servo; no persistent writes")
+    print("[INFO] Overlay ready: native SimpleFace; Wi-Fi mode=" + mode + "; local touch/tone/timer; opt-in servo; explicit settings commit on dedicated partition")
 
 if __name__ == "__main__":
     try:
