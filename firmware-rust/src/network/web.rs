@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -76,8 +76,8 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if !matches!(host, Some(HOST | "192.168.4.1:80")) ||
        origin.is_some_and(|o| o != ORIGIN) { return Err(Reject::Forbidden); }
 
-    let wifi_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove");
-    if wifi_body {
+    let bounded_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove" | "/api/ai/text");
+    if bounded_body {
         if origin != Some(ORIGIN) || length != Some(body.len()) || body.is_empty() || body.len() > 192 {
             return Err(Reject::BadRequest);
         }
@@ -94,6 +94,8 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
         ("GET","/api/status") => Route::Status,
+        ("GET","/api/ai/status") => Route::AiStatus,
+        ("POST","/api/ai/text") => Route::AiText,
         ("GET","/api/camera/status") => Route::CameraStatus,
         ("POST","/api/camera/frame") if origin==Some(ORIGIN) => Route::CameraFrame,
         ("POST","/api/camera/frame") => return Err(Reject::Forbidden),
@@ -137,6 +139,15 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
 mod tests {
     use super::*;
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test] fn ai_text_auth_origin_and_bound() {
+        let req=b"POST /api/ai/text HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 5\r\n\r\nhello";
+        assert_eq!(route(req,KEY),Ok(Route::AiText));
+        assert_eq!(route(req,"ffffffffffffffffffffffffffffffff"),Err(Reject::Unauthorized));
+        assert_eq!(route(&req[..req.len()-1],KEY),Err(Reject::BadRequest));
+        assert_eq!(route(b"GET /api/ai/status HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"POST /api/ai/text HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 5\r\n\r\nhello",KEY),Err(Reject::BadRequest));
+    }
     #[test] fn wifi_body_auth() {
         let req = b"POST /api/wifi/upsert HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 3\r\n\r\nabc";
         assert_eq!(route(req, KEY), Ok(Route::WifiUpsert));
