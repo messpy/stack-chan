@@ -116,6 +116,14 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let _=write!(body,"{{\"state\":\"{:?}\",\"sta_connected\":{},\"ap_available\":{},\"client_count\":null}}",state,connected,allowed);
             reply(socket,"200 OK",json,&body).await;
         },
+        Ok(Route::Events(after))=>{
+            let mut body=heapless::String::<2048>::new();let _=body.push_str("{\"events\":[");let mut first=true;
+            for e in api::events_after(after).into_iter().flatten(){
+                if !first{let _=body.push(',');}first=false;
+                if write!(body,"{{\"seq\":{},\"at_ms\":{},\"kind\":\"{:?}\",\"outcome\":\"{:?}\",\"job_id\":{}}}",e.seq,e.at_ms,e.kind,e.outcome,e.job_id.unwrap_or(0)).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return;}
+            }
+            let _=body.push_str("]}");reply(socket,"200 OK",json,&body).await;
+        },
         Ok(Route::Health)=>{
             let h=api::health();let mut body=heapless::String::<640>::new();
             let _=write!(body,"{{\"uptime_ms\":{},\"speaker_available\":{},\"touch_available\":{},\"camera_available\":{},\"camera_busy\":{},\"head\":\"{:?}\",\"mic\":\"{:?}\",\"ir\":\"{:?}\",\"sd\":\"{:?}\",\"settings_available\":{},\"settings_generation\":{},\"battery_percent\":{},\"charging\":{},\"cpu_percent\":null,\"ram_free\":null,\"psram_free\":null}}",h.uptime_ms,h.speaker,h.touch,h.camera,h.camera_busy,h.head,h.mic,h.ir,h.sd,h.settings,h.generation,h.battery.map_or(-1,i16::from),h.charging);
