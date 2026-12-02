@@ -75,6 +75,27 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::AppearanceStatus)=>{
+            let a=api::appearance();let (stage,ms)=api::idle_status();
+            let mut body=heapless::String::<256>::new();
+            let _=write!(body,"{{\"drowsy_seconds\":{},\"sleep_seconds\":{},\"status_bar\":{},\"stage\":\"{:?}\",\"idle_ms\":{},\"physical_sleep\":false}}",a.drowsy_seconds,a.sleep_seconds,a.status_bar,stage,ms);
+            reply(socket,"200 OK",json,&body).await;
+        },
+        Ok(Route::AppearanceSet(a))=>action_result(socket,api::execute(Command::Appearance(a))).await,
+        Ok(Route::Wake)=>action_result(socket,api::execute(Command::Wake)).await,
+        Ok(Route::ApStart)=>action_result(socket,api::execute(Command::ApStart)).await,
+        Ok(Route::ApStop)=>action_result(socket,api::execute(Command::ApStop)).await,
+        Ok(Route::WifiStatus)=>{
+            let (state,connected,allowed)=api::wifi_status();
+            let mut body=heapless::String::<192>::new();
+            let _=write!(body,"{{\"state\":\"{:?}\",\"sta_connected\":{},\"ap_available\":{},\"client_count\":null}}",state,connected,allowed);
+            reply(socket,"200 OK",json,&body).await;
+        },
+        Ok(Route::Health)=>{
+            let h=api::health();let mut body=heapless::String::<640>::new();
+            let _=write!(body,"{{\"uptime_ms\":{},\"speaker_available\":{},\"touch_available\":{},\"camera_available\":{},\"camera_busy\":{},\"head\":\"{:?}\",\"mic\":\"{:?}\",\"ir\":\"{:?}\",\"sd\":\"{:?}\",\"settings_available\":{},\"settings_generation\":{},\"battery_percent\":{},\"charging\":{},\"cpu_percent\":null,\"ram_free\":null,\"psram_free\":null}}",h.uptime_ms,h.speaker,h.touch,h.camera,h.camera_busy,h.head,h.mic,h.ir,h.sd,h.settings,h.generation,h.battery.map_or(-1,i16::from),h.charging);
+            reply(socket,"200 OK",json,&body).await;
+        },
         Ok(Route::Capabilities)=>reply(socket,"200 OK",json,api::CAPABILITIES).await,
         Ok(Route::AiStatus) => reply(socket,"200 OK",json,
             "{\"provider\":\"offline\",\"generative\":false,\"xiaozhi\":false,\"gemini\":false,\"ollama\":false,\"stt\":false,\"tts\":false}").await,
