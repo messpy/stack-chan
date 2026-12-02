@@ -12,9 +12,19 @@ use log::{info,warn};
 use stackchan_super_core::network::wifi::{Mode, validate};
 
 #[embassy_executor::task]
-pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, _settings: stackchan_super_core::storage::multi::Settings) {
-    let mode = config::MODE;
-    if validate(mode, config::SSID, config::PASSWORD).is_err() {
+pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, settings: stackchan_super_core::storage::multi::Settings) {
+    let restored = settings.profiles.iter().find_map(|p| {
+        let ssid = core::str::from_utf8(p.ssid.get(..usize::from(p.ssid_len))?).ok()?;
+        let password = core::str::from_utf8(p.password.get(..usize::from(p.password_len))?).ok()?;
+        if validate(Mode::Station, ssid, password).is_ok() && password.len() >= 8 {
+            Some((ssid, password))
+        } else { None }
+    });
+    let sta = restored.or_else(|| {
+        if config::MODE == Mode::Station { Some((config::SSID, config::PASSWORD)) } else { None }
+    });
+    let mode = if restored.is_some() { Mode::Station } else { config::MODE };
+    if validate(mode, if mode == Mode::Station { sta.map(|p| p.0).unwrap_or("") } else { config::SSID }, if mode == Mode::Station { sta.map(|p| p.1).unwrap_or("") } else { config::PASSWORD }).is_err() {
         warn!("[wifi] state=failed reason=invalid_config");
         return;
     }
@@ -33,7 +43,10 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
     loop {
         let mut resources=StackResources::<3>::new();
         let session_ended = match current {
-        Mode::Station => station::run(spawner, &mut controller, interfaces.station, seed, &mut resources).await,
+        Mode::Station => match sta {
+            Some((ssid,password)) => station::run(spawner, &mut controller, interfaces.station, seed, &mut resources, ssid, password).await,
+            None => false,
+        },
         Mode::AccessPoint => access_point::run(spawner, &mut controller, interfaces.access_point, seed, &mut resources).await,
         Mode::Off => true,
     };
@@ -43,7 +56,8 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         }
         current = match current {
             Mode::Station if validate(Mode::AccessPoint, config::AP_SSID, config::AP_PASSWORD).is_ok()
-                && !config::WEB_TOKEN.is_empty() => Mode::AccessPoint,
+                && !config::WEB_TOKEN.is_empty()
+                && sta.is_some_and(|(s,p)| s != config::AP_SSID && p != config::AP_PASSWORD) => Mode::AccessPoint,
             Mode::AccessPoint if mode == Mode::Station => Mode::Station,
             _ => {
                 info!("[wifi] state=offline reason=no_next_profile");
