@@ -279,3 +279,6 @@ This workflow has not yet been exercised against the physical CoreS3.
 
 ## UI migration (supersedes independent four-corner launcher)
 Tap the top-right menu icon for a 160px right Drawer; tap its left-side apps icon (x=232..275) for the launcher. Tap rows to open Wi-Fi or Timer; Back returns to the face. Tap outside Drawer to dismiss. QR remains local AP only and tap dismisses. No long holds required. Existing geometry/theme port is partial: English bitmap labels, static drawer, subset of app rows, no status clock/battery or original font/animation/scroll yet. Validate RGB565 color and touch on hardware before claiming parity.
+
+## Repeated AP and idle face
+Closing AP without a usable STA return switches to unconnected STA (radio remains initialized); open AP again from the existing Wi-Fi screen. Uncommitted profile changes are discarded. Flash writes remain disabled. Sleep face follows the original 10-minute dots and 30-minute Zzz overlay; touch or busy activity wakes it. The chip remains awake so alarms and timers continue. Physical verification required.

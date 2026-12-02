@@ -39,6 +39,8 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         && profiles().all(|(s,p)|s!=config::AP_SSID&&p!=config::AP_PASSWORD)
         && (config::MODE!=Mode::Station || (config::SSID!=config::AP_SSID&&config::PASSWORD!=config::AP_PASSWORD));
     let mut current=mode;
+    let mut return_to_station=false;
+    if mode==Mode::AccessPoint&&!ap_allowed{control::publish(control::State::Unavailable,false);warn!("[wifi] state=disabled reason=invalid_ap_credentials");return;}
     if mode == Mode::Off {
         if !ap_allowed {
             control::publish(control::State::Unavailable,false);
@@ -71,9 +73,10 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
                         info!("[wifi] state=retry reason=next_saved_profile");
                         continue;
                     }
+                    return_to_station=false;
                     true
                 }
-                station::Exit::ManualAp => true,
+                station::Exit::ManualAp => {return_to_station=true;true},
                 station::Exit::Failed => false,
             },
             None => false,
@@ -86,17 +89,35 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
             warn!("[wifi] state=blocked reason=session_failed");
             break;
         }
+        if current==Mode::AccessPoint{let _=crate::storage::request::cancel();}
         current = match current {
             Mode::Station if validate(Mode::AccessPoint, config::AP_SSID, config::AP_PASSWORD).is_ok()
                 && ap_allowed => Mode::AccessPoint,
-            Mode::AccessPoint if mode == Mode::Station => {
+            Mode::AccessPoint if return_to_station && first.is_some() => {
                 sta = first;
                 remaining = profiles().skip(1);
                 Mode::Station
             },
+            Mode::AccessPoint if ap_allowed => {
+                // A checked mode change stops AP beacons and removes the AP.
+                // The controller stays owned and initialized. Never connect the
+                // parked STA, and never treat this as radio shutdown for Flash.
+                let parked=wifi::Config::Station(wifi::sta::StationConfig::default()
+                    .with_ssid(config::AP_SSID).with_password(config::AP_PASSWORD.into())
+                    .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal));
+                if controller.set_config(&parked).is_err(){
+                    control::publish(control::State::Failed,false);
+                    warn!("[wifi] state=failed reason=park_config");break;
+                }
+                let _=crate::storage::request::cancel();
+                control::publish(control::State::OfflineReady,true);
+                info!("[wifi] state=parked ap=false radio_initialized=true flash_allowed=false");
+                loop{if control::wait().await==control::Request::StartAp{break;}}
+                Mode::AccessPoint
+            }
             _ => {
                 control::publish(control::State::Stopped,false);
-                info!("[wifi] state=stopped reason=no_next_profile restart_required=true");
+                info!("[wifi] state=stopped reason=no_next_profile");
                 break;
             }
         };

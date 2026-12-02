@@ -12,6 +12,7 @@ pub async fn input(mut touch:TouchTy){
             Ok(point)=>{
                 failed=false;
                 let point=point.map(|p|(p.x as u16,p.y as u16));
+                if point.is_some(){face::note_activity();}
                 let screen=face::visible_screen();
                 let qr=face::qr_visible();
                 let current=(screen,qr);
