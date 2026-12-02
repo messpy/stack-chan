@@ -9,7 +9,7 @@ use stackchan_super_core::face::Emotion;
 use stackchan_super_core::network::wifi::WifiQr;
 use crate::network::{config, control};
 
-use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS, menu};
+use stackchan_super_core::ui::{QrWindow, QrPage, QrTap, QrAuto, QR_DISPLAY_MS, menu};
 use menu::Screen;
 use stackchan_super_core::power::{IdlePolicy,IdleStage};
 static ACTIVITY:AtomicU32=AtomicU32::new(0);
@@ -75,6 +75,17 @@ fn menu_wifi()->menu::WifiState{
 
 static QR_TOGGLE:AtomicBool=AtomicBool::new(false);
 static QR_VISIBLE:AtomicBool=AtomicBool::new(false);
+static QR_PAGE:AtomicU8=AtomicU8::new(0);
+static QR_SELECT:AtomicU8=AtomicU8::new(0);
+pub fn qr_page()->Option<QrPage>{QrPage::from_u8(QR_PAGE.load(Ordering::Relaxed))}
+pub fn qr_tap(x:u16,y:u16){
+    if !qr_visible(){return;}
+    match stackchan_super_core::ui::qr_hit(x,y,!config::WEB_TOKEN.is_empty()){
+        Some(QrTap::Select(page))=>QR_SELECT.store(page as u8,Ordering::Relaxed),
+        Some(QrTap::Close)=>{let _=toggle_qr();},
+        None=>{},
+    }
+}
 pub fn qr_visible()->bool{QR_VISIBLE.load(Ordering::Relaxed)}
 pub fn toggle_qr()->bool{
     if control::state()!=control::State::Ap{return false;}
@@ -84,7 +95,7 @@ pub fn toggle_qr()->bool{
 
 // Two full LCD scanlines fit in the existing 1440-byte DMA band buffer.
 // The face task remains the only owner of the display.
-async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<&WifiQr>) -> bool {
+async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<(&WifiQr,QrPage)>) -> bool {
     const WIDTH: usize = 320;
     const ROWS: usize = 2;
     const LEN: usize = WIDTH * ROWS * 2;
@@ -92,10 +103,27 @@ async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr
         if qr.is_some() && control::state() != control::State::Ap { return false; }
         for row in 0..ROWS {
             for x in 0..WIDTH {
-                let value = if qr.is_some_and(|q| q.white_pixel(x as i32, (y + row) as i32)) { 255 } else { 0 };
+                let color = if let Some((q,page))=qr {
+                    let yy=(y+row) as u16;
+                    let xx=x as u16;
+                    if yy<22 {
+                        let left=xx<160;
+                        let enabled=left||!config::WEB_TOKEN.is_empty();
+                        let active=if left{page==QrPage::Wifi}else{page==QrPage::Browser};
+                        let label=if left{"1. Wi-Fi"}else{"2. Browser"};
+                        let center=if left{80}else{240};
+                        let start=center-stackchan_super_core::ui::font::width(label,12)/2;
+                        let ink=stackchan_super_core::ui::font::pixel(label,xx,yy,start,3,12);
+                        if ink{menu::rgb565(if enabled{menu::TEXT}else{menu::MUTED})}
+                        else if active{menu::rgb565(0x18516a)}else{menu::rgb565(menu::SURFACE)}
+                    } else if yy>=218 {
+                        let label="Close";
+                        let start=160-stackchan_super_core::ui::font::width(label,12)/2;
+                        if stackchan_super_core::ui::font::pixel(label,xx,yy,start,221,12){0xffff}else{menu::rgb565(menu::SURFACE)}
+                    } else if q.white_pixel_in(x as i32,i32::from(yy),22,196){0xffff}else{0}
+                }else{0};
                 let i = (row * WIDTH + x) * 2;
-                buf[i] = value;
-                buf[i + 1] = value;
+                buf[i..i+2].copy_from_slice(&color.to_be_bytes());
             }
         }
         if display.blit(0, y as i32, WIDTH as u32, ROWS as u32, &buf[..LEN]).await.is_err() {
@@ -121,6 +149,8 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut failures = 0u32;
     let mut qr_window=QrWindow::default();
     let mut qr_dirty = false;
+    let mut qr_page=QrPage::Wifi;
+    let mut qr_auto=QrAuto::default();
     let mut menu_drawn=None;
     let mut ring_previous:Option<Screen>=None;
     let mut idle=IdlePolicy::default();
@@ -151,17 +181,31 @@ pub async fn render(display: &'static mut DisplayTy) {
         activity=active;idle_tick=now;
         let stage=idle.stage();
         if wanted&&requested_screen()!=Screen::Face {navigate(Screen::Face);}
-        if wanted&&!qr_dirty {
-            if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {
+        let web_enabled=!config::WEB_TOKEN.is_empty();
+        let selected=QrPage::from_u8(QR_SELECT.swap(0,Ordering::Relaxed));
+        let automatic=qr_auto.observe(ap,control::ap_lease(),wanted&&qr_dirty&&qr_page==QrPage::Wifi,web_enabled);
+        let next_page=if !qr_dirty { QrPage::Wifi }
+            else if let Some(p)=selected {if p==QrPage::Browser&&!web_enabled{qr_page}else{p}}
+            else if automatic {QrPage::Browser} else {qr_page};
+        if wanted&&(!qr_dirty||next_page!=qr_page) {
+            qr_page=next_page;
+            QR_VISIBLE.store(false,Ordering::Relaxed);
+            QR_PAGE.store(0,Ordering::Relaxed);
+            let encoded=match qr_page{
+                QrPage::Wifi=>WifiQr::new(config::AP_SSID,config::AP_PASSWORD),
+                QrPage::Browser=>WifiQr::browser(),
+            };
+            if let Ok(qr) = encoded {
                 // Mark dirty BEFORE transferring any credential-bearing pixels.
                 qr_dirty = true;
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 menu_drawn=None;
                 APPLIED.store(255, Ordering::Relaxed);
-                if paint_setup(display, &mut buf, Some(&qr)).await {
+                if paint_setup(display, &mut buf, Some((&qr,qr_page))).await && control::state()==control::State::Ap {
                     qr_window.drawn(Instant::now().as_millis());
+                    QR_PAGE.store(qr_page as u8,Ordering::Relaxed);
                     QR_VISIBLE.store(true,Ordering::Relaxed);
-                    info!("[wifi] qr=shown duration_ms={}", QR_DISPLAY_MS);
+                    info!("[wifi] qr=shown page={:?} duration_ms={}", qr_page, QR_DISPLAY_MS);
                 } else {
                     qr_window.failed();
                     wanted=false;
@@ -180,6 +224,7 @@ pub async fn render(display: &'static mut DisplayTy) {
                 continue;
             }
             QR_VISIBLE.store(false,Ordering::Relaxed);
+            QR_PAGE.store(0,Ordering::Relaxed);
             if !paint_setup(display, &mut buf, None).await {
                 qr_window.failed();
                 error!("[wifi] qr=clear_failed reason=lcd");
