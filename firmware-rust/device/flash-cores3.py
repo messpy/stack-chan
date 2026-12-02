@@ -93,6 +93,9 @@ class Session:
             require(shutil.which(command), "missing " + command)
         import esptool
         require(esptool.__version__.split(".")[0] == "5", "esptool v5 required")
+        if args.mode == "write":
+            import serial
+            require(hasattr(serial, "Serial"), "pyserial required before writing")
         self.usb = self.usb_path()
         require("usb" in self.usb.lower(), "USB serial device required")
         parent = Path.home() / "Stackchan_Projects/rust-backups"
@@ -219,8 +222,18 @@ class Session:
             self.step = "restore_source"
             source = self.args.backup.resolve()
             require(source.is_dir(), "backup directory missing")
-            verify(source, self.mac)
+            checks = (source / "SHA256SUMS").read_text().splitlines()
+            for name in ("flash.bin", "verify.bin", "partition-table.bin", "partition-table.json"):
+                require(sha256(source / name) + "  " + name in checks,
+                        "original backup checksum mismatch: " + name)
+            # Do not rewrite the original backup manifest during a restore.
             original = (source / "flash.bin").read_bytes()
+            require(sha256(source / "flash.bin") == sha256(source / "verify.bin"),
+                    "original backup reads differ")
+            for name in ("flash-id.log", "backup.log", "verify.log"):
+                require(macs((source / name).read_text(errors="replace")) == {self.mac},
+                        "original backup chip identity mismatch")
+            partition_table(original[0x8000:0x9000], len(original))
             require(len(original) == CAPACITY, "backup capacity mismatch")
             security_ok((source / "security.log").read_text(errors="replace"))
             # Fresh backup even before rollback; retain current state for diagnosis.
