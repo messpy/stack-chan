@@ -1,16 +1,12 @@
-//! Volatile UTC clock anchored to monotonic uptime; independent of timers.
-use embassy_time::Instant;
+//! Monotonic wall-clock anchor; RTC persistence is not yet implemented.
 use core::cell::Cell;
-use embassy_sync::blocking_mutex::{Mutex, raw::CriticalSectionRawMutex};
-
-static CLOCK: Mutex<CriticalSectionRawMutex, Cell<Option<(u64,u64,i16)>>> =
-    Mutex::new(Cell::new(None));
-
-pub fn sync(epoch: u64, offset: i16) {
-    CLOCK.lock(|clock| clock.set(Some((epoch, Instant::now().as_secs(), offset))));
+use critical_section::Mutex;
+use embassy_time::Instant;
+static CLOCK: Mutex<Cell<Option<(u64,u64,i16)>>> = Mutex::new(Cell::new(None));
+pub fn sync(epoch:u64,offset:i16){
+    critical_section::with(|cs| CLOCK.borrow(cs).set(Some((epoch,Instant::now().as_millis(),offset))));
 }
-
-pub fn now() -> Option<(u64,i16)> {
-    CLOCK.lock(|clock| clock.get().map(|(epoch, anchor, offset)|
-        (epoch.saturating_add(Instant::now().as_secs().saturating_sub(anchor)), offset)))
+pub fn now()->Option<(u64,i16)>{
+    let (epoch,anchor,offset)=critical_section::with(|cs| CLOCK.borrow(cs).get())?;
+    Some((epoch.saturating_add(Instant::now().as_millis().saturating_sub(anchor)/1000),offset))
 }
