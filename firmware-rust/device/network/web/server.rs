@@ -107,6 +107,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
                 reply(socket,"200 OK",json,&body).await;
             }else{reply(socket,"500 Internal Server Error",json,"{}").await;}
         }
+        Ok(Route::HeadJog(d))=>action_result(socket,runtime::head::request_jog(d)).await,
         Ok(Route::AudioBegin(size))=>action_result(socket,runtime::sound::clip_begin(size)).await,
         Ok(Route::AudioChunk(offset))=>{
             let result=request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(Error::InvalidInput).and_then(|p|runtime::sound::clip_chunk(offset,&request[p+4..]));
