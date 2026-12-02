@@ -124,3 +124,32 @@ $("micWav").addEventListener("click",()=>run(async()=>{
   await status();
 }));
 setInterval(()=>{if(authenticated&&!busy)run(status);},3000);
+
+ // Category layout follows the stackchan-super on-device browser.
+const categoryTabs=[...document.querySelectorAll("[data-category-link]")];
+const categoryPanels=[...document.querySelectorAll("[data-category]")];
+function showCategory(name){
+  if(!categoryTabs.some(tab=>tab.dataset.categoryLink===name))return false;
+  categoryTabs.forEach(tab=>{
+    const selected=tab.dataset.categoryLink===name;
+    tab.setAttribute("aria-selected",String(selected));
+    tab.tabIndex=selected?0:-1;
+  });
+  categoryPanels.forEach(panel=>panel.hidden=panel.dataset.category!==name);
+  return true;
+}
+categoryTabs.forEach((tab,index)=>{
+  tab.addEventListener("click",()=>showCategory(tab.dataset.categoryLink));
+  tab.addEventListener("keydown",event=>{
+    let next;
+    if(event.key==="ArrowRight")next=(index+1)%categoryTabs.length;
+    else if(event.key==="ArrowLeft")next=(index+categoryTabs.length-1)%categoryTabs.length;
+    else if(event.key==="Home")next=0;
+    else if(event.key==="End")next=categoryTabs.length-1;
+    else return;
+    event.preventDefault();
+    const target=categoryTabs[next];
+    showCategory(target.dataset.categoryLink);
+    target.focus();
+  });
+});
