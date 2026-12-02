@@ -23,7 +23,7 @@ pub fn clip_chunk(offset:usize,bytes:&[u8])->Result<(),Error>{critical_section::
     if c.state==ClipState::Failed{Err(Error::InvalidInput)}else{Ok(())}
 })}
 pub fn clip_play()->Result<(),Error>{
-    if super::ringing(){return Err(Error::Busy);}
+    if super::ringing()||crate::storage::request::commit_requested(){return Err(Error::Busy);}
     critical_section::with(|cs|{let mut c=CLIP.borrow(cs).borrow_mut();if !matches!(c.state,ClipState::Ready|ClipState::Done)||c.data.is_none(){return Err(Error::Busy);}c.cancel=false;c.state=ClipState::Queued;Ok(())})
 }
 pub fn clip_stop(){critical_section::with(|cs|{let mut c=CLIP.borrow(cs).borrow_mut();c.cancel=true;if c.state==ClipState::Queued{c.state=ClipState::Ready;}});}
@@ -37,32 +37,39 @@ fn clip_done(data:Vec<u8>,ok:bool){
 }
 use embassy_time::{Duration,Timer};
 use static_cell::StaticCell;
-use stackchan_super_core::audio::tone::{self,BYTES};
+use stackchan_super_core::audio::tone::{self,MELODY_BYTES};
 use crate::board::SpeakerTy;
 use super::{Sound,take_sound,sound_done};
 #[repr(align(4))]
-struct Buffer([u8;BYTES]);
+struct Buffer([u8;MELODY_BYTES]);
 static PCM:StaticCell<Buffer>=StaticCell::new();
 #[embassy_executor::task]
 pub async fn audio(mut speaker:SpeakerTy){
-    let pcm=&mut PCM.init_with(||Buffer([0;BYTES])).0;
+    let pcm=&mut PCM.init_with(||Buffer([0;MELODY_BYTES])).0;
     loop{
         if let Some((kind,volume))=take_sound(){
-            let freq=match kind{Sound::Test=>880,Sound::Reminder(_,tone)=>tone.frequency()};
-            let ok=match tone::synthesize(freq,volume,pcm){Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
+            let plan=match kind{Sound::Test=>tone::synthesize(880,volume,pcm),Sound::Reminder(_,t)=>tone::melody(t.frequency(),volume,pcm)};
+            let ok=match plan{Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
             sound_done(ok);if !ok{log::warn!("[audio] state=failed reason=dma");}
         }else if !super::ringing(){
             if let Some(data)=clip_take(){
-                let mut ok=true;
+                // One contiguous DMA submission. Never reset the TX FIFO between
+                // 60 ms chunks. Allocate before playing; fail rather than stutter
+                // if internal heap cannot fit the complete expanded waveform.
+                let mut ok=false;
                 if let Ok(samples)=wav::pcm(&data){
-                    for chunk in samples.chunks(BYTES/2){
-                        if clip_cancelled()||super::ringing()||crate::network::control::state()!=crate::network::control::State::Ap{ok=false;break;}
-                        match wav::stereo(chunk,super::status().volume,pcm){
-                            Ok(n)=>{if speaker.write_dma_async(&mut pcm[..n]).await.is_err(){ok=false;break;}},
-                            Err(_)=>{ok=false;break;}
+                    let mut stereo=Vec::<u8>::new();
+                    let len=samples.len()*2;
+                    if stereo.try_reserve_exact(len).is_ok(){
+                        stereo.resize(len,0);
+                        if stereo.as_ptr() as usize%4==0&&wav::stereo(samples,super::status().volume,&mut stereo).is_ok()
+                            &&!clip_cancelled()&&!super::ringing()&&!crate::storage::request::commit_requested()
+                            &&crate::network::control::state()==crate::network::control::State::Ap{
+                            ok=speaker.write_dma_async(&mut stereo).await.is_ok();
                         }
-                    }
-                }else{ok=false;}
+                    }else{log::warn!("[audio] state=failed reason=contiguous_pcm_memory");}
+                }
+                if !ok{log::warn!("[audio] state=clip_not_completed");}
                 clip_done(data,ok);
             }
         }
