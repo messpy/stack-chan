@@ -222,3 +222,57 @@ After the first face frame and AP configuration, the setup QR appears for 60 sec
 
 ## Native miniapp launcher (initial version)
 Hold lower-right (x=280..319,y=200..239) for three seconds and release. Tap WIFI to request AP switching, QR to display connection QR when AP is active, TIMER to toggle the existing three-minute countdown, or BACK to return to the face. Labels are compact English bitmap text. Menu closes after 30 seconds or action (QR unavailable keeps menu open). Network state indicates software session state, not measured connectivity. Existing upper-left, upper-right and lower-left shortcuts remain. Hardware touch/display orientation and gesture behavior still need verification.
+
+
+## Experimental Rust app-only flashing (kmac)
+
+The previous "no automatic flash" policy still applies to CI and ordinary builds.
+The explicitly approved local flash workflow now lives in flash-cores3.py.
+Use the Rust branch in a separate checkout, with the espup environment loaded
+and Python esptool v5 / pyserial installed. Use the independently recorded
+CoreS3 MAC from the existing hardware identity or prior backup log (never
+select a device only because it happens to be on ttyACM0).
+
+    source "$HOME/export-esp.sh"
+    python3 firmware-rust/device/flash-cores3.py check --mac EXPECTED_MAC --yes
+
+Check builds a fresh local ELF, verifies its checksum, converts it to an
+ESP32-S3 app image, checks secure boot / encryption, reads the entire flash
+twice, verifies the original partition table MD5, and checks that the image
+fits the unambiguous default application slot. It resets into ROM download
+mode but never writes. Press RST to resume the old firmware.
+
+    python3 firmware-rust/device/flash-cores3.py write --mac EXPECTED_MAC --yes
+
+Write repeats all checks from scratch, writes only the app partition (no
+erase-all, bootloader, partition table, OTA metadata, NVS or settings
+replacement), then reads the entire 16 MiB back and checks the app and all
+bytes outside the touched sectors. The device stays in download mode until
+the serial collector asks for one physical RST press. Default log capture is
+180 seconds, with ordered boot and two progressing face heartbeats required.
+Visual appearance and real peripheral functionality remain manual checks.
+
+Default build is Wi-Fi off and does not use CI fixture credentials. For an
+explicit private config use --wifi-config "$HOME/.config/stackchan/wifi.json"
+on check or write. Keep logs, ELF, flash images and backup paths private.
+The existing scsettings partition is not created by this workflow. Servo,
+IR and microphone diagnostic profiles should not be enabled on first boot.
+
+If a write or boot test fails, the original full-flash backup is retained.
+To restore, use the exact PRIVATE_LOG_DIR from the original pre-write run:
+
+    python3 firmware-rust/device/flash-cores3.py restore --mac EXPECTED_MAC --backup /absolute/path/to/rust-flash-backup --yes
+
+Restore checks the original manifest, two original reads, identity and
+security reports; takes a new backup of the current device; writes the
+original complete image and checks full byte-for-byte readback. Then press
+RST and verify the original firmware manually. No automatic restore or
+eFuse modification. Do not use any backup from another device.
+
+Compatibility limitations: only the verified factory slot or default ota_0
+with absent/erased OTA metadata is accepted. Nonempty OTA metadata, unexpected
+flash capacity, encrypted/secure-boot devices, unknown layouts or insufficient
+app space fail closed. Existing bootloader compatibility with Rust is not
+proven by this structural check; actual boot and recovery must be validated
+on the connected hardware. Do not override a failed gate by guessing offsets.
+This workflow has not yet been exercised against the physical CoreS3.
