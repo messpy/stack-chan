@@ -1,7 +1,10 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
 pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
     let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    esp_alloc::heap_allocator!(size: 176 * 1024);
+    // AP/mic link exceeded the internal DRAM stack boundary by ~22 KiB.
+    // Leave 32 KiB more room for static tasks/DMA. Runtime heap headroom
+    // must be measured on CoreS3 before adding large playback buffers.
+    esp_alloc::heap_allocator!(size: 144 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
     info!("[startup] component=boot state=begin profile=local");
     let mut delay = Delay::new();
