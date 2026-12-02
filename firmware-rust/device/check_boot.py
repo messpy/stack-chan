@@ -27,8 +27,14 @@ def validate(log):
         if cursor == len(lines):
             raise ValueError("missing ordered stage: " + stage)
         cursor += 1
+    beats = heartbeats(lines[cursor:])
+    if len(beats) < 2 or beats[-1][0] < 60000:
+        raise ValueError("need at least two progressing heartbeats (60 seconds)")
+    return beats[-1]
+
+def heartbeats(lines):
     beats = []
-    for line in lines[cursor:]:
+    for line in lines:
         if "[face] state=alive" not in line:
             continue
         fields = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -41,8 +47,17 @@ def validate(log):
         if beats and (uptime <= beats[-1][0] or total <= beats[-1][1]):
             raise ValueError("heartbeat not progressing")
         beats.append((uptime, total))
-    if len(beats) < 2 or beats[-1][0] < 60000:
-        raise ValueError("need at least two progressing heartbeats (60 seconds)")
+    return beats
+
+def validate_late_capture(log):
+    """Liveness only, not proof of ordered startup or a fresh reset."""
+    lines = log.splitlines()
+    if any(re.search(r"\[FATAL\]|panicked at|Guru Meditation|(?:watchdog|brownout).*reset|rst:0x|component=boot state=begin", line, re.I)
+           or "[startup]" in line for line in lines):
+        raise ValueError("late capture cannot override startup/reset evidence")
+    beats = heartbeats(lines)
+    if len(beats) < 3 or beats[-1][0] - beats[0][0] < 60000:
+        raise ValueError("late capture requires three progressing heartbeats spanning 60 seconds")
     return beats[-1]
 
 def main():
