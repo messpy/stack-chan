@@ -81,10 +81,8 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
         _ => warn!("[wifi] state=transition_requested reason=other"),
     }
     // Scoped runner and link futures are dropped before returning.
-    if controller.stop_async().await.is_err() {
-        warn!("[wifi] mode=sta state=failed reason=radio_stop");
-        return false;
-    }
+    // esp-radio 0.18 stops and restarts the radio inside set_config on mode changes.
+    // Returning true only means the session ended; it does NOT authorize flash writes.
     true
 
 }
