@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, JobCamera, JobPrompt, JobStatus(u32), JobAnswer(u32), JobFrame(u32), JobCancel(u32), JobRelease(u32), Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -78,7 +78,7 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if !matches!(host, Some(HOST | "192.168.4.1:80")) ||
        origin.is_some_and(|o| o != ORIGIN) { return Err(Reject::Forbidden); }
 
-    let bounded_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove" | "/api/ai/text");
+    let bounded_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove" | "/api/ai/text" | "/api/v1/jobs/prompt");
     let audio_body=method=="POST"&&path.starts_with("/api/audio/chunk/");
     if audio_body{
         if origin!=Some(ORIGIN)||length!=Some(body.len())||body.is_empty()||body.len()>MAX_AUDIO_CHUNK{return Err(Reject::BadRequest);}
@@ -93,6 +93,23 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if method == "POST" && matches!(path,"/api/wifi/cancel"|"/api/settings/save"|"/api/settings/save/wifi") && origin != Some(ORIGIN) { return Err(Reject::Forbidden); }
     if method=="POST"&&path.starts_with("/api/v1/")&&origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
     let selected = match (method,path) {
+        ("POST","/api/v1/jobs/camera")=>Route::JobCamera,
+        ("POST","/api/v1/jobs/prompt")=>Route::JobPrompt,
+        (method,p) if p.starts_with("/api/v1/jobs/")=>{
+            let mut parts=p.strip_prefix("/api/v1/jobs/").ok_or(Reject::BadRequest)?.split('/');
+            let id=parts.next().ok_or(Reject::BadRequest)?.parse::<u32>().map_err(|_|Reject::BadRequest)?;
+            if id==0{return Err(Reject::BadRequest);}
+            let route=match (method,parts.next()){
+                ("GET",None)=>Route::JobStatus(id),
+                ("GET",Some("answer"))=>Route::JobAnswer(id),
+                ("POST",Some("frame"))=>Route::JobFrame(id),
+                ("POST",Some("cancel"))=>Route::JobCancel(id),
+                ("POST",Some("release"))=>Route::JobRelease(id),
+                _=>return Err(Reject::NotFound),
+            };
+            if parts.next().is_some(){return Err(Reject::BadRequest);}
+            route
+        },
         ("GET","/api/v1/capabilities")=>Route::Capabilities,
         ("GET","/api/v1/system/status")=>Route::Status,
         ("GET","/api/v1/system/health")=>Route::Health,
@@ -320,4 +337,13 @@ assert_eq!(route(req,KEY),Ok(Route::AppearanceSet(crate::power::idle::Appearance
 assert_eq!(route(req,"ffffffffffffffffffffffffffffffff"),Err(Reject::Unauthorized));
 assert_eq!(route(b"POST /api/v1/display/config/300/60/show HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::BadRequest));
 assert_eq!(route(b"POST /api/v1/wifi/ap/stop HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
+}}
+
+#[cfg(test)]mod job_routes{
+use super::*;
+#[test]fn bounded_job_route(){
+let key="0123456789abcdef0123456789abcdef";
+assert_eq!(route(b"POST /api/v1/jobs/prompt HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 5\r\n\r\nhello",key),Ok(Route::JobPrompt));
+assert_eq!(route(b"GET /api/v1/jobs/1 HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",key),Ok(Route::JobStatus(1)));
+assert_eq!(route(b"GET /api/v1/jobs/1/frame HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",key),Err(Reject::NotFound));
 }}
