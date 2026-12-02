@@ -45,3 +45,5 @@ mod tests{
         assert!(q.observe(4,true,false));
     }
 }
+
+pub mod menu;

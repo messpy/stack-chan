@@ -46,3 +46,6 @@ Native three-second upper-left hold requests AP start/stop without interfering w
 
 ## AP QR interaction
 The existing native QR uses dedicated AP credentials (no STA password or web token), four-module quiet zone and the LCD's existing band buffer. A lower-left three-second hold now toggles QR while AP is active; ordinary tap dismisses the visible QR before expression changes. The 60-second timeout and AP exit clear the full screen. No hardware scan test or visible miniapp buttons yet. Flash remains disabled.
+
+## Local miniapp launcher
+Right-bottom three-second hold opens a native monochrome menu, with AP toggle, QR (AP only), three-minute timer toggle, and back. Existing face shortcuts remain. Shared menu hitboxes/rasterization are host-tested; the face task exclusively owns the LCD, and closes/clears the launcher on QR transition, action or 30-second timeout. No heap framebuffer, JS runtime, flash write or new radio driver. Menu labels are English bitmap text. Full miniapp parity and hardware acceptance remain open.

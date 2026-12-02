@@ -9,7 +9,35 @@ use stackchan_super_core::face::Emotion;
 use stackchan_super_core::network::wifi::WifiQr;
 use crate::network::{config, control};
 
-use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS};
+use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS, menu};
+static MENU_REQUEST:AtomicBool=AtomicBool::new(false);
+static MENU_VISIBLE:AtomicBool=AtomicBool::new(false);
+pub fn open_menu(){MENU_REQUEST.store(true,Ordering::Relaxed);}
+pub fn close_menu(){MENU_REQUEST.store(false,Ordering::Relaxed);MENU_VISIBLE.store(false,Ordering::Relaxed);}
+pub fn menu_visible()->bool{MENU_VISIBLE.load(Ordering::Relaxed)}
+
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],wifi:menu::WifiState)->bool{
+    for y in (0..240).step_by(2){
+        for row in 0..2{
+            for x in 0..320{
+                let value=if menu::white_pixel(x as u16,(y+row) as u16,wifi){255}else{0};
+                let i=(row*320+x)*2;
+                buf[i]=value;buf[i+1]=value;
+            }
+        }
+        if display.blit(0,y as i32,320,2,&buf[..1280]).await.is_err(){return false;}
+    }
+    true
+}
+fn menu_wifi()->menu::WifiState{
+    match control::state(){
+        control::State::Ap=>menu::WifiState::Ap,
+        control::State::Station=>menu::WifiState::Station,
+        control::State::OfflineReady=>menu::WifiState::Ready,
+        control::State::Switching=>menu::WifiState::Busy,
+        _=>menu::WifiState::Unavailable,
+    }
+}
 
 static QR_TOGGLE:AtomicBool=AtomicBool::new(false);
 static QR_VISIBLE:AtomicBool=AtomicBool::new(false);
@@ -59,6 +87,9 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut failures = 0u32;
     let mut qr_window=QrWindow::default();
     let mut qr_dirty = false;
+    let mut menu_dirty=false;
+    let mut menu_drawn=None;
+    let mut menu_until=0u64;
     let mut frames = 0u32;
     let mut window_frames = 0u32;
     let mut window_draw_ms = 0u64;
@@ -71,6 +102,17 @@ pub async fn render(display: &'static mut DisplayTy) {
         let toggle=QR_TOGGLE.swap(false,Ordering::Relaxed);
         // Complete the first face frame before presenting the setup overlay.
         let mut wanted=qr_window.observe(now,ap&&frames>0,toggle);
+        // QR owns the screen when requested; close any menu before painting.
+        if wanted {close_menu();}
+        if menu_dirty&&(!MENU_REQUEST.load(Ordering::Relaxed)||now>=menu_until||wanted){
+            close_menu();
+            if !paint_setup(display,&mut buf,None).await{
+                error!("[ui] menu=clear_failed");
+                Timer::after(Duration::from_millis(500)).await;
+                continue;
+            }
+            menu_dirty=false;menu_drawn=None;previous=None;
+        }
         if wanted&&!qr_dirty {
             if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {
                 // Mark dirty BEFORE transferring any credential-bearing pixels.
@@ -107,6 +149,25 @@ pub async fn render(display: &'static mut DisplayTy) {
             qr_dirty = false;
             previous = None;
             info!("[wifi] qr=hidden");
+        }
+        if MENU_REQUEST.load(Ordering::Relaxed)&&frames>0 {
+            let wifi=menu_wifi();
+            if !menu_dirty {menu_dirty=true;menu_until=now.saturating_add(30_000);}
+            if menu_drawn!=Some(wifi){
+                MENU_VISIBLE.store(false,Ordering::Relaxed);
+                APPLIED.store(255,Ordering::Relaxed);
+                if !paint_menu(display,&mut buf,wifi).await{
+                    close_menu();
+                    error!("[ui] menu=draw_failed");
+                    Timer::after(Duration::from_millis(100)).await;
+                    continue;
+                }
+                menu_drawn=Some(wifi);
+                MENU_VISIBLE.store(true,Ordering::Relaxed);
+                info!("[ui] menu=shown");
+            }
+            Timer::after(Duration::from_millis(100)).await;
+            continue;
         }
         let mut pose = motion.at(now.saturating_sub(started));
         pose.emotion = decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral);

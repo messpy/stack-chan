@@ -219,3 +219,6 @@ Hold the top-left 40x41 pixel area for three seconds, release before repeating. 
 
 ## AP QR display controls
 After the first face frame and AP configuration, the setup QR appears for 60 seconds. Scan with a phone to join the dedicated AP, then open http://192.168.4.1/ and enter the separate token. Ordinary non-corner tap dismisses the visible QR. Hold the lower-left 40x40 pixel area for three seconds to reopen or close it while AP is active. No credential-bearing QR is generated outside AP state; only dedicated AP SSID/password are encoded. Screen is fully cleared on dismissal before face redraw. Physical decoding and touch placement must still be verified. The lower-left shortcut is not a drawn miniapp button.
+
+## Native miniapp launcher (initial version)
+Hold lower-right (x=280..319,y=200..239) for three seconds and release. Tap WIFI to request AP switching, QR to display connection QR when AP is active, TIMER to toggle the existing three-minute countdown, or BACK to return to the face. Labels are compact English bitmap text. Menu closes after 30 seconds or action (QR unavailable keeps menu open). Network state indicates software session state, not measured connectivity. Existing upper-left, upper-right and lower-left shortcuts remain. Hardware touch/display orientation and gesture behavior still need verification.
