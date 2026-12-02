@@ -107,6 +107,19 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
                 reply(socket,"200 OK",json,&body).await;
             }else{reply(socket,"500 Internal Server Error",json,"{}").await;}
         }
+        Ok(Route::AudioBegin(size))=>action_result(socket,runtime::sound::clip_begin(size)).await,
+        Ok(Route::AudioChunk(offset))=>{
+            let result=request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(Error::InvalidInput).and_then(|p|runtime::sound::clip_chunk(offset,&request[p+4..]));
+            action_result(socket,result).await;
+        },
+        Ok(Route::AudioPlay)=>action_result(socket,runtime::sound::clip_play()).await,
+        Ok(Route::AudioStop)=>{runtime::sound::clip_stop();action_result(socket,Ok(())).await;},
+        Ok(Route::AudioStatus)=>{
+            let (state,received,expected)=runtime::sound::clip_status();
+            let mut body=heapless::String::<128>::new();
+            let _=write!(body,"{{\"state\":\"{:?}\",\"received\":{},\"expected\":{},\"persistent\":false}}",state,received,expected);
+            reply(socket,"200 OK",json,&body).await;
+        },
         Ok(Route::ReminderList)=>{
             use stackchan_super_core::apps::reminder::Kind;
             let mut body=heapless::String::<1536>::new();
@@ -235,7 +248,7 @@ async fn read_and_handle(socket:&mut TcpSocket<'_>, request:&mut [u8;MAX_REQUEST
                 reply(socket,"400 Bad Request","application/json","{}").await;
                 return;
             };
-            if length > 192 || end + length > MAX_REQUEST {
+            if length > web::MAX_AUDIO_CHUNK || end + length > MAX_REQUEST {
                 reply(socket,"413 Content Too Large","application/json","{}").await;
                 return;
             }
