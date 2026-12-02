@@ -1,12 +1,13 @@
 //! Bounded, allocation-free HTTP request policy for the local AP UI.
 use crate::{face::Emotion,motion::{self,Direction}};
 
-pub const MAX_REQUEST: usize = 1536;
+pub const MAX_REQUEST: usize = 2048;
+pub const MAX_AUDIO_CHUNK:usize=1024;
 pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone) }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -38,8 +39,9 @@ fn token_matches(expected: &str, received: &str) -> bool {
 
 pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if request.len() > MAX_REQUEST { return Err(Reject::TooLarge); }
-    let text = core::str::from_utf8(request).map_err(|_| Reject::BadRequest)?;
-    let (head, body) = text.split_once("\r\n\r\n").ok_or(Reject::BadRequest)?;
+    let split=request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(Reject::BadRequest)?;
+    let head=core::str::from_utf8(&request[..split]).map_err(|_|Reject::BadRequest)?;
+    let body=&request[split+4..];
     let mut lines = head.split("\r\n");
     let mut first = lines.next().ok_or(Reject::BadRequest)?.split(' ');
     let method = first.next().ok_or(Reject::BadRequest)?;
@@ -77,7 +79,11 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
        origin.is_some_and(|o| o != ORIGIN) { return Err(Reject::Forbidden); }
 
     let bounded_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove" | "/api/ai/text");
-    if bounded_body {
+    let audio_body=method=="POST"&&path.starts_with("/api/audio/chunk/");
+    if audio_body{
+        if origin!=Some(ORIGIN)||length!=Some(body.len())||body.is_empty()||body.len()>MAX_AUDIO_CHUNK{return Err(Reject::BadRequest);}
+    }else if bounded_body {
+        core::str::from_utf8(body).map_err(|_|Reject::BadRequest)?;
         if origin != Some(ORIGIN) || length != Some(body.len()) || body.is_empty() || body.len() > 192 {
             return Err(Reject::BadRequest);
         }
@@ -93,6 +99,20 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/") => Route::Index,
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
+        ("GET","/api/audio/status")=>Route::AudioStatus,
+        ("POST",p) if p.starts_with("/api/audio/")=>{
+            if origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
+            let rest=p.strip_prefix("/api/audio/").ok_or(Reject::BadRequest)?;
+            if let Some(n)=rest.strip_prefix("begin/"){
+                let n=n.parse::<usize>().map_err(|_|Reject::BadRequest)?;
+                if !(46..=crate::audio::wav::MAX_BYTES).contains(&n){return Err(Reject::BadRequest);}
+                Route::AudioBegin(n)
+            }else if let Some(n)=rest.strip_prefix("chunk/"){
+                let offset=n.parse::<usize>().map_err(|_|Reject::BadRequest)?;
+                if offset>=crate::audio::wav::MAX_BYTES{return Err(Reject::BadRequest);}
+                Route::AudioChunk(offset)
+            }else{match rest{"play"=>Route::AudioPlay,"stop"=>Route::AudioStop,_=>return Err(Reject::NotFound)}}
+        },
         ("GET","/api/reminders")=>Route::ReminderList,
         ("GET","/api/reminders/sounds")=>Route::ReminderSounds,
         ("POST",p) if p.starts_with("/api/reminders/")=>{
