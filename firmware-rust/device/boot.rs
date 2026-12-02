@@ -29,6 +29,7 @@ pub fn start() -> ! {
         spawner.spawn(face::render(display).unwrap());
         info!("[startup] component=face-task state=spawned");
         spawner.spawn(runtime::clock().unwrap());
+        spawner.spawn(runtime::jobs::run().unwrap());
         spawner.spawn(board::telemetry(telemetry).unwrap());
         if let Some(touch)=touch {spawner.spawn(runtime::input(touch).unwrap());}
         if let Some(speaker)=speaker {spawner.spawn(runtime::audio(speaker).unwrap());}
