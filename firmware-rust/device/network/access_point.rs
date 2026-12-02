@@ -7,8 +7,8 @@ use super::{config,dhcp};
 
 pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) -> bool {
     let cfg = wifi::Config::AccessPoint(
-        AccessPointConfig::default().with_ssid(config::SSID)
-            .with_password(config::PASSWORD.into())
+        AccessPointConfig::default().with_ssid(config::AP_SSID)
+            .with_password(config::AP_PASSWORD.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal)
             .with_channel(6).with_max_connections(1),
     );
