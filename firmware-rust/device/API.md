@@ -180,6 +180,54 @@ long filenames, short names, and fragmented files. The canonical WAV
 header parser accepts long 24 kHz mono PCM16 data without allocating the
 whole file; the one-second HTTP upload limit remains unchanged. The PCM
 staging ring handles backpressure, wrap, EOF padding and counts producer
-starvation, NOT hardware DMA underruns. The runtime LCD/SD SPI pin mux
-adapter, continuous I2S DMA consumer, per-alarm file selection and
-persistence still need implementation. No full-length song playback claim.
+starvation, NOT hardware DMA underruns. The offline SD alarm experiment connects this core to shared SPI and
+continuous I2S DMA, as described below. Hardware sound quality and
+memory headroom must be verified before release.
+
+## Offline SD music alarm (experimental, separate persistent reservation)
+
+One explicit music alarm is stored on the FAT32 card in root `SCALARM.TXT`.
+Two UTF-8 lines: `once <JST date converted to Unix epoch seconds>` or
+`daily HH:MM`, followed by the absolute card path of a canonical 24 kHz
+mono signed PCM16 WAV (up to 900 seconds). Use the host preparation tool
+instead of computing epoch manually. Existing legacy WAV assets are under
+`/stackchan/`; encrypted legacy library labels are not decoded or guessed.
+The native ringing screen displays HH:MM, the file basename, and Stop.
+ASCII and supported kana are rendered; other missing glyphs show '?'.
+Long names are clipped to the screen width.
+
+Power off the CoreS3 before removing the card. On kmac, inspect the exact
+mounted FAT32 root using lsblk/findmnt and use:
+```bash
+python3 firmware-rust/device/prepare-sd-alarm.py --sd-root /path/to/card --list
+python3 firmware-rust/device/prepare-sd-alarm.py --sd-root /path/to/card --file 'music/song.wav' --at 07:10
+# The previous command is a dry run. Add --yes only after checking file/time.
+```
+By default this selects the next occurrence once; `--date YYYY-MM-DD`
+fixes the date, `--daily` is explicit recurrence. A different existing
+manifest requires --replace and is backed up. Eject safely and reinsert
+before boot. No partition changes, vault decryption, SD formatting, or
+file renaming. The manifest persists when the card is present at boot;
+without the card at boot, it cannot be restored. If the manifest loads
+but WAV is invalid/unreadable, the alarm uses the built-in melody.
+A once alarm already due when booting is not replayed. Stop dismisses
+the occurrence; cancel-all disarms until restart (delete/replace the
+manifest on a PC for permanent cancellation). Existing RAM/Flash
+reminders remain distinct and use built-in tones.
+
+GET /api/sd-alarm and MCP sd_alarm_status read state, next_due_ms,
+filename, media_valid and producer_starvations. The SD alarm is not
+part of the old eight-slot reservation list. The firmware does not
+modify the SD manifest over MCP, USB or HTTP. AP is only needed to
+query it, not to run the alarm.
+
+The LCD task is sole runtime SPI owner. Before every sector, LCD CS and
+SD CS go high, GPIO35 output is disabled and MISO enabled; after card
+release clocks, restore display bus frequency and DC. The I2S task
+keeps one 16,368-byte circular DMA transfer, produces silence when idle,
+and consumes 8 KiB of mono staging PCM. Stop and EOF can leave up to
+a DMA buffer (~171 ms) of already queued sound; actual tail and
+underruns must be measured. This changes idle power use and the LCD
+BSP; require four-profile build, real shared-pin/SPI checks, sound
+test, reboot/RTC test and physical stop before flashing for daily use.
+No hardware success is claimed from source tests.

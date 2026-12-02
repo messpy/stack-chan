@@ -51,7 +51,7 @@ pub fn set_volume(v:u8)->Result<(),Error>{
     if v>100{return Err(Error::InvalidInput)}
     critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.speaker{return Err(Error::Unsupported)}s.volume=v;Ok(())})
 }
-pub fn request_sound()->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{
+pub fn request_sound()->Result<(),Error>{if sd_alarm::ringing(){return Err(Error::Busy);}if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{
     let mut s=STATE.borrow(cs).borrow_mut();
     if !s.speaker{return Err(Error::Unsupported)}
     if s.pending.is_some()||s.sound==SoundState::Playing||s.jobs.ringing(){return Err(Error::Busy)}
@@ -80,7 +80,7 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();let t=s.jobs.first(Kind::Timer,now());let a=s.jobs.first(Kind::Alarm,now());let selected=s.jobs.rows(now()).into_iter().flatten().find(|r|Some(r.id)==s.selected);View{
         clock_parts:s.clock_parts,clock_field:s.clock_field,clock_result:s.clock_result,rtc_state,ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:t.map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running}),remaining:t.map_or(0,|r|r.remaining),alarm:if sd_ring{AlarmPhase::Ringing}else if sd_visible&&a.is_none(){AlarmPhase::Armed}else{a.map_or(AlarmPhase::Idle,|r|if r.ringing{AlarmPhase::Ringing}else{AlarmPhase::Armed})},
         armed_hour:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(7,|t|t.0)}else{a.map_or(7,|r|r.hour)},armed_minute:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(0,|t|t.1)}else{a.map_or(0,|r|r.minute)},armed_daily:if sd_ring||sd_visible&&a.is_none(){sd.daily}else{a.is_some_and(|r|r.daily)},selected,count:s.jobs.count() as u8,sounds:s.sounds,
-        clock_ready,ring_clock,sd_alarm_name:if sd_ring{sd.name}else{None},sd_alarm_fallback:sd.phase==sd_alarm::Phase::Fallback,volume:s.volume,speaker:s.speaker,storage_state,appearance
+        clock_ready,ring_clock,sd_alarm_name:if sd_ring||sd_visible&&a.is_none(){sd.name}else{None},sd_alarm_fallback:sd.phase==sd_alarm::Phase::Fallback,volume:s.volume,speaker:s.speaker,storage_state,appearance
     }})
 }
 pub fn ringing()->bool{sd_alarm::ringing()||critical_section::with(|cs|{STATE.borrow(cs).borrow().jobs.ringing()})}

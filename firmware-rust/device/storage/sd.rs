@@ -38,6 +38,7 @@ pub fn probe<B:SpiBus<u8>,C:OutputPin,D:DelayNs>(bus:B,cs:C,delay:D)->Option<Car
         Ok::<_,sdcard::Error>((state,card))
     })();
     let _=io.select(false);
+    let _=io.transfer(0xff);
     let state=result.as_ref().map_or(State::Unavailable,|r|r.0);
     STATE.store(state as u8,Ordering::Relaxed);
     log::info!("[sd] state={:?} read_only=true",state);

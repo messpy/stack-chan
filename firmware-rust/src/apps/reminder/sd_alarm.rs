@@ -54,7 +54,7 @@ impl Planner{
         let Some(now)=epoch.filter(|n|(1_700_000_000_000..4_102_444_800_000).contains(n))else{return false};
         if !self.initialized{
             self.initialized=true;
-            self.due=match self.schedule{Schedule::Once(d)=>Some(d),Schedule::Daily(h,m)=>next_daily_due(now,h,m).ok()};
+            self.due=match self.schedule{Schedule::Once(d)=>if d>now{Some(d)}else{None},Schedule::Daily(h,m)=>next_daily_due(now,h,m).ok()};
         }
         let Some(due)=self.due else{return false};
         if now<due{return false}
@@ -74,7 +74,7 @@ impl Planner{
         let now=1_800_000_000_000;let due=next_daily_due(now,7,10).unwrap();
         let mut p=Planner::new(Schedule::Once(due));assert!(!p.tick(None));assert!(!p.tick(Some(due-1)));
         assert!(p.tick(Some(due)));assert!(!p.tick(Some(due+10)));assert_eq!(p.due(),None);
-        let mut stale=Planner::new(Schedule::Once(due));assert!(!stale.tick(Some(due+60_000)));
+        let mut stale=Planner::new(Schedule::Once(due));assert!(!stale.tick(Some(due+1)));assert!(!stale.tick(Some(due+60_000)));
         let mut daily=Planner::new(Schedule::Daily(7,10));assert!(!daily.tick(Some(due-1)));assert!(daily.tick(Some(due)));assert!(daily.tick(Some(due+86_400_000)));
     }
 }
