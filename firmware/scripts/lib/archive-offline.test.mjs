@@ -86,8 +86,8 @@ assert.equal(offline.offlineStatus().playing,false);
 console.log('PASS: boot announcement says only the device name and releases audio after playback');
 
 const bootPolicy=await import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync(new URL('../../host/app/archive-offline-speech.js',import.meta.url))).toString('base64'));
-assert.equal(bootPolicy.bootSpeechEnabled({}),true);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeak:true}),true);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeak:false}),false);
-console.log('PASS: startup local speech defaults on and respects an explicit off setting');
+assert.equal(bootPolicy.bootSpeechEnabled({}),false);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeak:true}),false);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeak:false}),false);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeakOptIn:true}),true);assert.equal(bootPolicy.bootSpeechEnabled({bootSpeakOptIn:false}),false);
+console.log('PASS: startup local speech defaults off even with legacy on setting; fresh opt-in is required');
 
 // A reboot during notification must suppress the interrupted occurrence only.
 wall=Date.parse('2026-11-01T11:00:00Z');

@@ -1,0 +1,18 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+const ctx=vm.createContext({});
+vm.runInContext(fs.readFileSync(new URL('../../host/app/archive-reminder-time.js',import.meta.url),'utf8').replace(/^export /gm,''),ctx);
+const detail=vm.runInContext('ringingDetails',ctx);
+const due=Date.parse('2026-12-02T07:30:00+09:00');
+const now=Date.parse('2026-12-02T08:15:00+09:00');
+const a=detail({kind:'alarm',due},{alarmSound:{file:'/sd/stackchan/alarm.wav'}},now);
+assert.equal(a.time,'07:30');assert.equal(a.label,'アラーム');assert.equal(a.sound,'alarm.wav');
+const t=detail({kind:'timer',due},{timerSound:{file:'C:\\audio\\timer.wav'}},now);
+assert.equal(t.time,'08:15');assert.equal(t.label,'タイマー終了');assert.equal(t.sound,'timer.wav');
+assert.equal(detail({kind:'timer'},{alarmSound:{file:'shared.wav'}},now).sound,'shared.wav');
+assert.equal(detail({kind:'timer'},{timerSound:null,alarmSound:{file:'shared.wav'}},now).sound,'内蔵通知音');
+assert.equal(detail({kind:'timer'},{},0).time,'--:--');
+assert.equal(detail({kind:'alarm',due:undefined},{},now).time,'--:--');
+assert.equal(detail({kind:'alarm',due},{alarmSound:{file:'folder/'}},now).sound,'内蔵通知音');
+console.log('PASS: alarm time, timer clock, basename, shared sound and offline fallback');
