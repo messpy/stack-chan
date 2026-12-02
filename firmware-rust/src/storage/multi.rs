@@ -15,17 +15,18 @@ pub struct Settings {
     pub sounds:Sounds,
     pub alarms:[Option<SavedAlarm>;CAPACITY],
     pub wifi_configured:bool,
+    pub appearance:crate::power::idle::Appearance,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), alarms:[None;CAPACITY],wifi_configured:false }
+        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), alarms:[None;CAPACITY],wifi_configured:false,appearance:crate::power::idle::Appearance::defaults() }
     }
 }
 impl Settings {
     pub fn encode(&self) -> Result<[u8; LEN], StorageError> {
-        if self.volume > 100 || self.brightness > 100 { return Err(StorageError::Invalid); }
+        if self.volume > 100 || self.brightness > 100 || !self.appearance.valid() { return Err(StorageError::Invalid); }
         let mut b = [0; LEN];
-        b[..4].copy_from_slice(b"SCS4");
+        b[..4].copy_from_slice(b"SCS5");
         b[4..8].copy_from_slice(&self.generation.to_le_bytes());
         b[8] = self.volume;
         b[9] = self.brightness;
@@ -44,6 +45,9 @@ impl Settings {
             if !a.valid(){return Err(StorageError::Invalid);}
             let o=512+i*12;b[o]=1;b[o+1]=a.hour;b[o+2]=a.minute;b[o+3]=u8::from(a.daily);b[o+4..o+12].copy_from_slice(&a.due.to_le_bytes());
         }}
+        b[608..612].copy_from_slice(&self.appearance.drowsy_seconds.to_le_bytes());
+        b[612..616].copy_from_slice(&self.appearance.sleep_seconds.to_le_bytes());
+        b[616]=u8::from(self.appearance.status_bar);
         let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
         Ok(b)
     }
@@ -51,11 +55,11 @@ impl Settings {
         let legacy=&b[..4]==b"SCS2";
         let valid=if legacy{crc32(&b[..496])==u32::from_le_bytes(b[496..500].try_into().map_err(|_|StorageError::Invalid)?)}
             else if &b[..4]==b"SCS3"{crc32(&b[..508])==u32::from_le_bytes(b[508..512].try_into().map_err(|_|StorageError::Invalid)?)}
-            else{&b[..4]==b"SCS4"&&crc32(&b[..636])==u32::from_le_bytes(b[636..640].try_into().map_err(|_|StorageError::Invalid)?)};
+            else{matches!(&b[..4],b"SCS4"|b"SCS5")&&crc32(&b[..636])==u32::from_le_bytes(b[636..640].try_into().map_err(|_|StorageError::Invalid)?)};
         if !valid||b[8]>100||b[9]>100||usize::from(b[10])>MAX_PROFILES{return Err(StorageError::Invalid);}
         let mut s = Self { volume:b[8], brightness:b[9], generation:u32::from_le_bytes(b[4..8].try_into().map_err(|_|StorageError::Invalid)?), ..Self::default() };
         if !legacy{s.sounds=Sounds{timer:Tone::from_u8(b[496]).ok_or(StorageError::Invalid)?,alarm:Tone::from_u8(b[497]).ok_or(StorageError::Invalid)?};}
-        if &b[..4]==b"SCS4"{
+        if matches!(&b[..4],b"SCS4"|b"SCS5"){
             if b[498]>1{return Err(StorageError::Invalid);}s.wifi_configured=b[498]==1;
             for i in 0..CAPACITY{let o=512+i*12;match b[o]{
                 0=>{if b[o+1..o+12].iter().any(|&v|v!=0){return Err(StorageError::Invalid);}},
@@ -63,6 +67,10 @@ impl Settings {
                 _=>return Err(StorageError::Invalid),
             }}
         }else{s.wifi_configured=b[10]>0;}
+        if &b[..4]==b"SCS5"{
+            let a=crate::power::idle::Appearance{drowsy_seconds:u32::from_le_bytes(b[608..612].try_into().map_err(|_|StorageError::Invalid)?),sleep_seconds:u32::from_le_bytes(b[612..616].try_into().map_err(|_|StorageError::Invalid)?),status_bar:b[616]==1};
+            if b[616]>1||!a.valid(){return Err(StorageError::Invalid);}s.appearance=a;
+        }
         for i in 0..usize::from(b[10]) {
             let o=11+i*97;
             let p=WifiProfile { ssid_len:b[o], password_len:b[o+1],
@@ -205,6 +213,12 @@ mod tests {
         let mut scheduler=crate::apps::reminder::Scheduler::new();
         scheduler.alarm(1_800_000_000_000,7,0,true).unwrap();s.alarms=scheduler.saved_alarms();
         let d=Settings::decode(&s.encode().unwrap()).unwrap();assert_eq!(d.alarms,s.alarms);assert!(d.wifi_configured);
+    }
+    #[test] fn appearance_roundtrip_and_scs4_defaults(){
+        let mut s=Settings::default();s.appearance=crate::power::idle::Appearance{drowsy_seconds:30,sleep_seconds:90,status_bar:false};
+        let mut b=s.encode().unwrap();assert_eq!(Settings::decode(&b).unwrap().appearance,s.appearance);
+        b[..4].copy_from_slice(b"SCS4");b[608..636].fill(0);let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(Settings::decode(&b).unwrap().appearance,crate::power::idle::Appearance::defaults());
     }
     #[test] fn empty_and_full(){
         let mut s=Settings::default();
