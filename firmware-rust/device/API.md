@@ -263,9 +263,11 @@ the existing two 4 KiB slots with generation and CRC. Explicit flash
 settings override an optional SCALARM.TXT; disable overrides it too. Without
 a provisioned partition, catalogue and audition work but save refuses.
 The existing update-cores3.sh accepts explicit --provision-settings:
-only exact verified legacy partition table and erased 8 KiB tail are
+only exact verified legacy partition table and erased 8 KiB at 0xFF9000 are
 eligible; already provisioned layout is preserved. This flag is NOT
 implicit. Requires full backup, identity/security checks and full readback,
 and user approval of the partition-table change. No NVS/vault/SD writes.
 Without SD at reboot a flash-configured alarm falls back to built-in tone.
 The older PC-mounted manifest method is optional, not required.
+
+Existing provisioned settings at 0xFF0000 remain supported and are never relocated automatically. New provisioning at 0xFF9000 preserves the occupied 0xFF0000–0xFF8FFF region observed on the physical unit. An erased range is not proof that legacy firmware never uses it; review legacy reservations before approving provisioning. Full backup and readback remain mandatory.
