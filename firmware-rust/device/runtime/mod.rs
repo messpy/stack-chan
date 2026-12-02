@@ -29,7 +29,7 @@ pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
 pub fn save_safe()->bool{
     let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
-    local&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
+    local&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
     &&!matches!(head::status().0,head::State::Queued|head::State::Commanded)
     &&!matches!(ir::status().0,ir::State::Learning|ir::State::Sending)
     &&!matches!(mic::status().0,mic::State::Queued|mic::State::Recording)
@@ -157,3 +157,5 @@ pub async fn clock(){
 pub mod wall_clock;
 
 pub mod camera;
+
+pub mod jobs;
