@@ -214,14 +214,43 @@ def serve(device,token):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","serve"))
+    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer"))
     p.add_argument("--ap-config",type=Path,default=Path.home()/".config/stackchan/rust-local-ap.json")
     p.add_argument("--usb", metavar="PORT", help="use exclusive USB RPC instead of AP")
+    p.add_argument("--at", help="alarm time HH:MM JST")
+    p.add_argument("--daily", action="store_true")
+    p.add_argument("--id", type=int)
+    p.add_argument("--seconds", type=int)
     args=p.parse_args()
     config=private_json(args.ap_config)
     device=UsbDevice(config.get("usb_token",config.get("web_token")),args.usb) if args.usb else Device(config["web_token"])
     if args.mode=="check":
         print(json.dumps(clock(device),ensure_ascii=False));return
+    if args.mode!="serve":
+        try:
+            if args.mode=="sync":
+                import time
+                device.call(f"/api/clock/sync/{int(time.time())}/540","POST")
+                result=clock(device)
+                if not result["clockReady"]:raise RuntimeError("clock sync not confirmed")
+            elif args.mode=="alarm-add":
+                if not args.at or len(args.at)!=5 or args.at[2]!=":":raise ValueError("--at HH:MM required")
+                h,m=map(int,args.at.split(":"))
+                integer(h,0,23);integer(m,0,59)
+                info=clock(device)
+                if not info["clockReady"]:raise ValueError("device clock not synchronized; run sync")
+                now=dt.datetime.fromisoformat(info["localTime"])
+                due=now.replace(hour=h,minute=m,second=0,microsecond=0)
+                if due<=now:due+=dt.timedelta(days=1)
+                result=tools_call(device,"alarm_create",{"when":due.isoformat(),"repeat":"daily" if args.daily else "once"})
+            elif args.mode=="alarm-list":result=rows(device)
+            elif args.mode=="alarm-delete":result=tools_call(device,"reminder_cancel",{"id":args.id})
+            elif args.mode=="alarm-stop":result=tools_call(device,"alarm_stop",{})
+            else:result=tools_call(device,"timer_create",{"seconds":args.seconds})
+            print(json.dumps(result,ensure_ascii=False))
+        finally:
+            if isinstance(device,UsbDevice):device.serial.close()
+        return
     token=os.environ.get("STACKCHAN_MCP_TOKEN","")
     if len(token)<32 or not token.isascii() or not token.isalnum():
         raise ValueError("set independent alphanumeric STACKCHAN_MCP_TOKEN (at least 32 characters)")
