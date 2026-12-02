@@ -1,6 +1,6 @@
 use embassy_time::{Duration,Timer};
 use stackchan_super_core::ui::menu::{self,MenuAction,Screen,Tap,TouchEnd};
-use crate::{board::TouchTy,face};
+use crate::{board::TouchTy,face,api::{self,Command}};
 #[embassy_executor::task]
 pub async fn input(mut touch:TouchTy){
     let mut tap=Tap::default();
@@ -32,12 +32,12 @@ pub async fn input(mut touch:TouchTy){
                     else if let Some(screen)=screen{
                         match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){
                             Some(MenuAction::Navigate(next))=>{if next==Screen::ClockSetup{super::open_clock();}if next==Screen::Reservations{super::open_reservations();}face::navigate(next);},
-                            Some(MenuAction::Wifi)=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);},
+                            Some(MenuAction::Wifi)=>{let r=api::execute(Command::ToggleAp);log::info!("[wifi] local_ap_request={:?}",r);},
                             Some(MenuAction::Qr)=>{if face::toggle_qr(){face::navigate(Screen::Face);}},
                             Some(MenuAction::Timer)=>super::toggle_timer(),
                             Some(MenuAction::Local(action))=>super::local_action(action),
-                            Some(MenuAction::Sound)=>{if super::request_sound().is_ok(){face::navigate(Screen::Face);}},
-                            Some(MenuAction::Expression(e))=>{face::request_expression(e);face::navigate(Screen::Drawer);},
+                            Some(MenuAction::Sound)=>{if api::execute(Command::TestSound).is_ok(){face::navigate(Screen::Face);}},
+                            Some(MenuAction::Expression(e))=>{let _=api::execute(Command::Expression(e));face::navigate(Screen::Drawer);},
                             None=>{},
                         }
                     }
