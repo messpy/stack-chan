@@ -13,6 +13,7 @@ use stackchan_super_core::network::wifi::{Mode, validate};
 
 #[embassy_executor::task]
 pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, settings: stackchan_super_core::storage::multi::Settings) {
+    if _store.is_some() { crate::storage::request::initialize(settings); }
     let profiles = || settings.profiles.iter().filter_map(|p| {
         let ssid = core::str::from_utf8(p.ssid.get(..usize::from(p.ssid_len))?).ok()?;
         let password = core::str::from_utf8(p.password.get(..usize::from(p.password_len))?).ok()?;
