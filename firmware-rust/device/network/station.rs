@@ -5,7 +5,6 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_radio::wifi::{self, Interface, WifiController, sta::StationConfig};
 use log::{info,warn};
 use stackchan_super_core::network::wifi::{RETRY_MS,DHCP_NOTICE_MS};
-use super::{config};
 
 async fn link(controller: &mut WifiController<'static>) {
     let mut failures=0u8;
@@ -60,9 +59,9 @@ async fn observe(stack: Stack<'_>) {
     }
 }
 
-pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>) -> bool {
+pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>, ssid:&str, password:&str) -> bool {
     let cfg = wifi::Config::Station(
-        StationConfig::default().with_ssid(config::SSID).with_password(config::PASSWORD.into())
+        StationConfig::default().with_ssid(ssid).with_password(password.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
     );
     if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return false; }
