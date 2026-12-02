@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown";
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -104,8 +104,8 @@ buttons.forEach(button=>button.addEventListener("click",()=>run(async()=>{
   await status();
 })));
 function localAction(path){run(async()=>{await request(path,"POST");await status();});}
-$("timerStart").addEventListener("click",()=>{const n=Number($("seconds").value);if(Number.isInteger(n)&&n>=10&&n<=7200)localAction("/api/timer/start/"+n);});
-$("timerStop").addEventListener("click",()=>localAction("/api/timer/stop"));
+$("timerStart").addEventListener("click",()=>{const n=Number($("seconds").value);if(Number.isInteger(n)&&n>=10&&n<=7200)reminderAction("/api/timer/start/"+n);});
+$("timerStop").addEventListener("click",()=>reminderAction("/api/timer/stop"));
 $("volumeApply").addEventListener("click",()=>{const n=Number($("volume").value);if(Number.isInteger(n)&&n>=0&&n<=100)localAction("/api/volume/"+n);});
 $("soundTest").addEventListener("click",()=>localAction("/api/sound/test"));
 headButtons.forEach(b=>b.addEventListener("click",()=>{if(monitorActive&&headReady&&(!cameraRunning||(cameraLastFrameAt&&Date.now()-cameraLastFrameAt<=3000)))localAction("/api/head/"+b.dataset.head);}));
@@ -255,3 +255,24 @@ $("aiSend").addEventListener("click",()=>{
     }catch(error){$("aiReply").textContent="応答を取得できませんでした";throw error;}
   });
 });
+
+function reminderControls(){
+  for(const id of ["alarmTime","alarmDaily","alarmAdd","reminderId","reminderCancel","reminderRefresh","toneTarget","toneChoice","toneApply","toneCheck"])$(id).disabled=busy||!authenticated;
+}
+async function reminderList(){
+  const s=await request("/api/reminders");
+  $("reminderList").textContent=s.items.map(r=>"#"+r.id+" "+(r.kind==="timer"?"タイマー 残り"+r.remaining+"秒":"アラーム "+String(r.hour).padStart(2,"0")+":"+String(r.minute).padStart(2,"0")+(r.daily?" 毎日":" 1回"))+(r.ringing?" 鳴動中":"")).join("\n")||"予約なし";
+}
+async function reminderAction(path){
+  if(!authenticated||busy)return;
+  return run(async()=>{
+    try{await request(path,"POST");$("reminderResult").textContent="処理受付";await reminderList();}
+    catch(e){if(e.status===400||e.status===409){$("reminderResult").textContent="入力・予約上限・時計を確認してください";}else throw e;}
+  });
+}
+$("alarmAdd").addEventListener("click",()=>{const t=$("alarmTime").value;if(!/^\d{2}:\d{2}$/.test(t))return;const [h,m]=t.split(":").map(Number);return reminderAction("/api/reminders/alarm/"+h+"/"+m+"/"+($("alarmDaily").checked?"daily":"once"));});
+$("reminderCancel").addEventListener("click",()=>{const id=Number($("reminderId").value);if(Number.isInteger(id)&&id>0&&id<=4294967295)return reminderAction("/api/reminders/cancel/"+id);});
+$("reminderRefresh").addEventListener("click",()=>{if(authenticated&&!busy)return run(reminderList);});
+async function toneStatus(){const s=await request("/api/reminders/sounds");const names=["標準","低音","高音"];$("toneStatus").textContent="アラーム: "+names[s.alarm]+" / タイマー: "+names[s.timer]+"（RAM）";}
+$("toneApply").addEventListener("click",()=>{if(!authenticated||busy)return;const target=$("toneTarget").value,tone=$("toneChoice").value;if(!["both","alarm","timer"].includes(target)||!["0","1","2"].includes(tone))return;return run(async()=>{await request("/api/reminders/sound/"+target+"/"+tone,"POST");await toneStatus();});});
+$("toneCheck").addEventListener("click",()=>{if(authenticated&&!busy)return run(toneStatus);});
