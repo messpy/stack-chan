@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown",wifiCommit=false;
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){jogControls();wavControls();reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){appearanceControls();jogControls();wavControls();reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -339,3 +339,27 @@ $("settingsSave").addEventListener("click",()=>{
     }catch(e){if(e.status===409||e.status===503){$("saveStatus").textContent="動作中のタイマー・音声・予約、設定領域を確認してください";}else throw e;}
   });
 });
+
+function appearanceControls(){
+  for(const id of ["idleDrowsy","idleSleep","statusBar","appearanceApply","appearanceRead","wakeFace","healthCheck","apStop"])$(id).disabled=busy||!authenticated;
+}
+async function readAppearance(){
+  const a=await request("/api/v1/display/status");
+  $("idleDrowsy").value=String(a.drowsy_seconds);
+  $("idleSleep").value=String(a.sleep_seconds);
+  $("statusBar").checked=a.status_bar===true;
+  $("appearanceStatus").textContent="現在: "+a.stage+" / 無操作 "+Math.floor(a.idle_ms/1000)+"秒";
+}
+$("appearanceRead").addEventListener("click",()=>{if(authenticated&&!busy)return run(readAppearance);});
+$("appearanceApply").addEventListener("click",()=>{
+  if(!authenticated||busy)return;
+  const d=Number($("idleDrowsy").value),s=Number($("idleSleep").value);
+  const valid=n=>Number.isInteger(n)&&(n===0||(n>=10&&n<=86400));
+  if(!$("idleDrowsy").value||!$("idleSleep").value||!valid(d)||!valid(s)||(d&&s&&d>=s)){
+    $("appearanceStatus").textContent="0または10〜86400秒、寝顔は眠そうな顔より後に設定";return;
+  }
+  return run(async()=>{await request("/api/v1/display/config/"+d+"/"+s+"/"+($("statusBar").checked?"show":"hide"),"POST");await readAppearance();});
+});
+$("wakeFace").addEventListener("click",()=>{if(authenticated&&!busy)return run(async()=>{await request("/api/v1/system/wake","POST");$("appearanceStatus").textContent="起床要求を受付";});});
+$("healthCheck").addEventListener("click",()=>{if(authenticated&&!busy)return run(async()=>{$("healthStatus").textContent=JSON.stringify(await request("/api/v1/system/health"),null,2);});});
+$("apStop").addEventListener("click",()=>{if(!authenticated||busy||!confirm("APを停止します。再接続は本体から行ってください。"))return;return run(async()=>{await request("/api/v1/wifi/ap/stop","POST");$("apResult").textContent="停止要求を受付。接続が切断されます。";});});
