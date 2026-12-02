@@ -56,54 +56,60 @@ pub mod drawer;
 
 pub mod local_apps;
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-#[repr(u8)]
-pub enum QrPage { Wifi=1, Browser=2 }
-impl QrPage {
-    pub fn from_u8(n:u8)->Option<Self>{match n{1=>Some(Self::Wifi),2=>Some(Self::Browser),_=>None}}
-}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum QrTap { Select(QrPage), Close }
-/// Top tabs select the two QR codes; bottom bar closes the overlay.
-/// Taps on the QR itself are ignored, so scanning cannot dismiss it.
-pub fn qr_hit(x:u16,y:u16,web_enabled:bool)->Option<QrTap>{
-    if x>=320||y>=240{return None;}
-    if y>=218{return Some(QrTap::Close);}
-    if y>=22{return None;}
-    if x<160{return Some(QrTap::Select(QrPage::Wifi));}
-    if web_enabled{Some(QrTap::Select(QrPage::Browser))}else{None}
-}
-/// One automatic transition per AP session, only when the Wi-Fi page is visible.
-#[derive(Default)]
-pub struct QrAuto { handled:bool }
-impl QrAuto {
-    pub fn observe(&mut self,ap:bool,lease:bool,visible:bool,web_enabled:bool)->bool{
-        if !ap{self.handled=false;return false;}
-        if lease&&!self.handled{
-            self.handled=true;
-            return visible&&web_enabled;
+
+use crate::network::wifi::{WifiQr,AP_WEB_URL};
+/// The AP screen mirrors the legacy white two-column layout.
+/// Each QR gets its own 152-pixel wide region including its quiet zone.
+pub fn qr_close_hit(x:u16,y:u16)->bool{x<320&&(204..240).contains(&y)}
+pub fn qr_screen_pixel(wifi:&WifiQr,browser:Option<&WifiQr>,x:u16,y:u16)->u16{
+    if x>=320||y>=240{return 0xffff;}
+    let mut dark=false;
+    let text=|s:&str,c:u16,t:u16|font::pixel(s,x,y,c.saturating_sub(font::width(s,12)/2),t,12);
+    if y<24{
+        dark=text("1. 本体へ接続",80,4)||text("2. 操作画面",240,4);
+    }else if y<176{
+        let qr=if x<160{Some((wifi,4))}else{browser.map(|q|(q,164))};
+        if let Some((q,left))=qr{
+            dark=q.pixel_in(i32::from(x),i32::from(y),left,24,152,152)==Some(false);
+        }else{
+            dark=text("利用不可",240,90);
         }
-        false
+    }else if y<204{
+        dark=text("Wi-Fi接続を維持",80,180)||text(AP_WEB_URL,240,180);
+    }else{
+        if y==204{return menu::rgb565(0xd7e1d8);}
+        return if text("戻る",160,214){0xffff}else{menu::rgb565(0x173e3b)};
     }
+    if dark{0}else{0xffff}
 }
 #[cfg(test)]
-mod qr_page_tests{
+mod qr_screen_tests{
     use super::*;
-    #[test]fn tabs_and_close(){
-        assert_eq!(qr_hit(159,21,true),Some(QrTap::Select(QrPage::Wifi)));
-        assert_eq!(qr_hit(160,21,true),Some(QrTap::Select(QrPage::Browser)));
-        assert_eq!(qr_hit(160,22,true),None);
-        assert_eq!(qr_hit(160,217,true),None);
-        assert_eq!(qr_hit(160,218,true),Some(QrTap::Close));
-        assert_eq!(qr_hit(160,10,false),None);
+    #[test]fn both_symbols_drawn_with_nonoverlapping_quiet_zones(){
+        let wifi=WifiQr::new("StackWiFi","test-only").unwrap();
+        let web=WifiQr::browser().unwrap();
+        for (q,left) in [(&wifi,4),(&web,164)]{
+            let scale=152/(q.side()+8);
+            let size=(q.side()+8)*scale;
+            let x=left+(152-size)/2;
+            let y=24+(152-size)/2;
+            assert!(scale>=2);
+            assert_eq!(qr_screen_pixel(&wifi,Some(&web),x as u16,y as u16),0xffff);
+            assert_eq!(qr_screen_pixel(&wifi,Some(&web),(x+4*scale) as u16,(y+4*scale) as u16),0);
+        }
+        assert_eq!(qr_screen_pixel(&wifi,Some(&web),159,100),0xffff);
+        assert_eq!(qr_screen_pixel(&wifi,Some(&web),160,100),0xffff);
+        assert_eq!(qr_screen_pixel(&wifi,None,200,50),0xffff);
     }
-    #[test]fn automatic_switch_once_per_session(){
-        let mut a=QrAuto::default();
-        assert!(!a.observe(true,false,true,true));
-        assert!(a.observe(true,true,true,true));
-        assert!(!a.observe(true,true,true,true));
-        assert!(!a.observe(false,false,false,true));
-        assert!(!a.observe(true,true,false,true));
-        assert!(!a.observe(true,true,true,true));
+    #[test]fn largest_wifi_symbol_keeps_two_pixels_per_module(){
+        let ssid=[b';';32];
+        let pass=[b';';63];
+        let q=WifiQr::new(core::str::from_utf8(&ssid).unwrap(),core::str::from_utf8(&pass).unwrap()).unwrap();
+        assert!(152/(q.side()+8)>=2);
+    }
+    #[test]fn only_back_button_dismisses(){
+        assert!(!qr_close_hit(80,100));assert!(!qr_close_hit(240,100));
+        assert!(!qr_close_hit(160,203));assert!(qr_close_hit(160,204));
+        assert!(qr_close_hit(319,239));assert!(!qr_close_hit(320,239));
     }
 }
