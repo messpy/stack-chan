@@ -213,3 +213,6 @@ an in-flight DMA future. Late completion discarded. Driver errors
 retain buffer and RX owner until restart. No runtime recording/playback
 switch or STT yet; validate clock, sample rate, channel order, actual
 sound, memory/stack and privacy controls on physical hardware.
+
+## Local AP gesture (prototype)
+Hold the top-left 40x41 pixel area for three seconds, release before repeating. Top-right remains the timer. A valid dedicated AP SSID/password and web token must be provisioned privately; AP and any known STA credentials must differ for runtime AP startup. With mode=off and dedicated AP credentials, the radio is not initialized until the gesture. STA can switch to AP and return to STA. If no STA session is configured, stopping AP ends the network task; restart is required to open it again. Stop is a session outcome, not verified radio deinit. No flash write, QR, or visible menu yet; hardware touch coordinates and transitions remain unverified.

@@ -40,3 +40,6 @@ The settings store distinguishes erased from corrupt/unsupported records. It rec
 
 ## Browser Wi-Fi staging UI
 The AP browser now provides SSID/password fields, authenticated staging, cancellation and status polling. It clears the password field on submission and failure, uses POST bodies, never uses browser storage, and warns against real credentials during this prototype. No apply/save action exists; actual Wi-Fi and flash remain unchanged. JavaScript runs only on the phone browser. Host Node tests simulate the browser controls and API responses; hardware verification remains pending.
+
+## Local AP gesture checkpoint
+Native three-second upper-left hold requests AP start/stop without interfering with upper-right timer. Off-at-boot can wait for an explicit request with valid private AP credentials. STA can return from AP. AP-only shutdown is terminal until restart; no claim of verified radio deinit. No flash writes, QR display or visible miniapp yet. Host gesture regression tests and CoreS3 CI are required.

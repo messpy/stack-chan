@@ -13,6 +13,8 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
             .with_channel(6).with_max_connections(1),
     );
     if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=ap state=failed reason=config"); return false; }
+    // Config accepted by driver; association/DHCP still require hardware validation.
+    super::control::publish(super::control::State::Ap,true);
     let net = Config::ipv4_static(StaticConfigV4 {
         address:Ipv4Cidr::new(dhcp::AP_ADDR,24),
         gateway:None,
@@ -32,9 +34,9 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
             if super::control::wait().await==super::control::Request::StopAp{return;}
         }
     };
-    embassy_futures::select::select3(task.run(),services,stop).await;
+    let outcome=embassy_futures::select::select3(task.run(),services,stop).await;
     info!("[wifi] mode=ap state=services_stopped");
     // esp-radio 0.18 stops and restarts the radio inside set_config on mode changes.
     // Returning true only means the session ended; it does NOT authorize flash writes.
-    true
+    matches!(outcome,embassy_futures::select::Either3::Third(()))
 }

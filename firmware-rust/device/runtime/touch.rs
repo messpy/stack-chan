@@ -10,6 +10,10 @@ pub async fn input(mut touch:TouchTy){
                 if let Some(action)=gesture.observe(Instant::now().as_millis(),point.map(|p|(p.x as u16,p.y as u16))){
                     match action{
                         Action::ToggleTimer=>super::toggle_timer(),
+                        Action::ToggleAp=>{
+                            let result=crate::network::control::toggle_ap();
+                            log::info!("[wifi] local_ap_request={:?}",result);
+                        },
                         Action::CycleExpression=>{
                             let (old,_)=face::expression_status();
                             let next=match old{Emotion::Neutral=>Emotion::Happy,Emotion::Happy=>Emotion::Angry,Emotion::Angry=>Emotion::Sad,Emotion::Sad=>Emotion::Sleepy,_=>Emotion::Neutral};

@@ -32,19 +32,35 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         warn!("[wifi] state=failed reason=invalid_config");
         return;
     }
+    // Never start a provisioning AP with missing credentials or credentials
+    // shared with any known station. No passwords or SSIDs are logged.
+    let ap_allowed=validate(Mode::AccessPoint,config::AP_SSID,config::AP_PASSWORD).is_ok()
+        && config::WEB_TOKEN.len()==32
+        && profiles().all(|(s,p)|s!=config::AP_SSID&&p!=config::AP_PASSWORD)
+        && (config::MODE!=Mode::Station || (config::SSID!=config::AP_SSID&&config::PASSWORD!=config::AP_PASSWORD));
+    let mut current=mode;
     if mode == Mode::Off {
-        info!("[wifi] state=disabled");
-        return;
+        if !ap_allowed {
+            control::publish(control::State::Unavailable,false);
+            info!("[wifi] state=disabled");
+            return;
+        }
+        control::publish(control::State::OfflineReady,true);
+        info!("[wifi] state=offline reason=manual_ap_available");
+        loop {
+            if control::wait().await==control::Request::StartAp{break;}
+        }
+        current=Mode::AccessPoint;
     }
-    info!("[wifi] state=starting mode={:?}", mode);
+    info!("[wifi] state=starting mode={:?}", current);
     let (mut controller, interfaces) = match wifi::new(radio, Default::default()) {
         Ok(parts) => parts,
-        Err(_) => { warn!("[wifi] state=failed reason=radio_init"); return; }
+        Err(_) => { control::publish(control::State::Failed,false);warn!("[wifi] state=failed reason=radio_init"); return; }
     };
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
     // A fresh stack per session; Interface is Copy in esp-radio 0.18.
-    let mut current = mode;
     loop {
+        if current==Mode::Station {control::publish(control::State::Station,ap_allowed);}
         let mut resources=StackResources::<3>::new();
         let session_ended = match current {
         Mode::Station => match sta {
@@ -66,20 +82,21 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         Mode::Off => true,
     };
         if !session_ended {
+            control::publish(control::State::Failed,false);
             warn!("[wifi] state=blocked reason=session_failed");
             break;
         }
         current = match current {
             Mode::Station if validate(Mode::AccessPoint, config::AP_SSID, config::AP_PASSWORD).is_ok()
-                && !config::WEB_TOKEN.is_empty()
-                && sta.is_some_and(|(s,p)| s != config::AP_SSID && p != config::AP_PASSWORD) => Mode::AccessPoint,
+                && ap_allowed => Mode::AccessPoint,
             Mode::AccessPoint if mode == Mode::Station => {
                 sta = first;
                 remaining = profiles().skip(1);
                 Mode::Station
             },
             _ => {
-                info!("[wifi] state=offline reason=no_next_profile");
+                control::publish(control::State::Stopped,false);
+                info!("[wifi] state=stopped reason=no_next_profile restart_required=true");
                 break;
             }
         };

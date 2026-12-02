@@ -1,17 +1,43 @@
+//! Single owner for local AP requests. State describes a session, not link proof.
 use core::cell::Cell;
 use critical_section::Mutex;
-#[derive(Clone,Copy,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Request { StartAp, StopAp }
-static REQUEST:Mutex<Cell<Option<Request>>>=Mutex::new(Cell::new(None));
-pub fn request(value:Request)->bool{
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum State { Unavailable, OfflineReady, Station, Ap, Switching, Stopped, Failed }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Outcome { Accepted, Busy, Unavailable }
+#[derive(Clone,Copy)]
+struct Control { state:State, allowed:bool, pending:Option<Request> }
+static CONTROL:Mutex<Cell<Control>>=Mutex::new(Cell::new(Control{state:State::Unavailable,allowed:false,pending:None}));
+pub(crate) fn publish(state:State,allowed:bool){
+    critical_section::with(|cs|CONTROL.borrow(cs).set(Control{state,allowed,pending:None}));
+}
+pub fn state()->State{critical_section::with(|cs|CONTROL.borrow(cs).get().state)}
+pub fn toggle_ap()->Outcome{
     critical_section::with(|cs|{
-        let cell=REQUEST.borrow(cs);
-        if cell.get().is_some(){return false;}
-        cell.set(Some(value));true
+        let cell=CONTROL.borrow(cs);
+        let mut control=cell.get();
+        if control.pending.is_some()||control.state==State::Switching{return Outcome::Busy;}
+        if !control.allowed{return Outcome::Unavailable;}
+        control.pending=match control.state{
+            State::OfflineReady|State::Station=>Some(Request::StartAp),
+            State::Ap=>Some(Request::StopAp),
+            _=>return Outcome::Unavailable,
+        };
+        control.state=State::Switching;
+        cell.set(control);
+        Outcome::Accepted
     })
 }
 pub(crate) fn take()->Option<Request>{
-    critical_section::with(|cs|REQUEST.borrow(cs).take())
+    critical_section::with(|cs|{
+        let cell=CONTROL.borrow(cs);
+        let mut control=cell.get();
+        let value=control.pending.take();
+        cell.set(control);
+        value
+    })
 }
 pub(crate) async fn wait()->Request{
     loop{
