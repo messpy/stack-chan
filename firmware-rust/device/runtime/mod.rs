@@ -25,6 +25,7 @@ pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borro
 fn toggle_timer(){if matches!(status().phase,Phase::Running|Phase::Ringing){stop_timer()}else{let _=start_timer(180);}}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
+pub fn restore_sounds(sounds:Sounds){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds=sounds);}
 pub fn reminder_sounds()->Sounds{critical_section::with(|cs|STATE.borrow(cs).borrow().sounds)}
 pub fn set_reminder_sound(kind:Option<Kind>,tone:Tone){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds.select(kind,tone));}
 fn select_relative(s:&mut State,forward:bool){let rows=s.jobs.rows(now());let old=s.selected;
