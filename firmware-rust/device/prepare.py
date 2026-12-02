@@ -87,7 +87,7 @@ def main():
     # probes at boot; a deliberate command sets the goal and requests torque.
     bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
     bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
-    bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::initialize;\n')
+    bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::{initialize, telemetry};\n')
     shutil.copy2(root / "device/main.rs", main_rs)
     shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")

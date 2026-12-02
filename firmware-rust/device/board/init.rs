@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>) {
+pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -39,7 +39,10 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     let ir=if crate::network::config::IR_TX_PIN!=0 {
         Some(crate::runtime::ir::Parts(peripherals.RMT,peripherals.GPIO1,peripherals.GPIO2))
     }else{None};
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH)
+    let mut telemetry=BoardTelemetry{bus};
+    if let Some(epoch)=telemetry.read_rtc(){crate::runtime::wall_clock::restore(epoch);info!("[rtc] state=restored");}else{warn!("[rtc] state=unavailable_or_invalid");}
+    telemetry.sample_battery();
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry)
 }
 
 impl ScsHead {
@@ -101,5 +104,54 @@ fn init_microphone(
         .with_data_format(DataFormat::Data16Channel16).with_channels(Channels::STEREO)){
         Ok(i2s)=>Some(i2s.with_mclk(mclk).into_async().i2s_rx.with_bclk(bclk).with_ws(ws).with_din(din).build(rx_descriptors)),
         Err(_)=>{let _=dev.write(ADDRESS,&[0,0xff]);warn!("[mic] state=unavailable reason=i2s_init");None}
+    }
+}
+
+ // Internal bus stays on core 0. No await while borrowing a RefCell device.
+pub struct BoardTelemetry { bus:&'static I2cBusCell }
+impl BoardTelemetry {
+    fn read_rtc(&mut self)->Option<u64>{
+        use embedded_hal::i2c::I2c as _;
+        let mut dev=I2cRefCellDevice::new(self.bus);
+        let mut control=[0];let mut data=[0;7];
+        dev.write_read(0x51,&[0],&mut control).ok()?;
+        dev.write_read(0x51,&[2],&mut data).ok()?;
+        stackchan_super_core::system::rtc::decode(control[0],data)
+    }
+    fn save_rtc(&mut self,epoch:u64)->bool{
+        use embedded_hal::i2c::I2c as _;
+        let Some(data)=stackchan_super_core::system::rtc::encode(epoch) else{return false;};
+        let mut dev=I2cRefCellDevice::new(self.bus);
+        let mut control=[0];
+        if dev.write_read(0x51,&[0],&mut control).is_err(){return false;}
+        let mut packet=[0;8];packet[0]=2;packet[1..].copy_from_slice(&data);
+        if dev.write(0x51,&packet).is_err(){return false;}
+        if control[0]&0x20!=0&&dev.write(0x51,&[0,control[0]&!0x20]).is_err(){return false;}
+        drop(dev);
+        self.read_rtc().is_some_and(|check|check.abs_diff(epoch)<=3)
+    }
+    fn sample_battery(&mut self){
+        use embedded_hal::i2c::I2c as _;
+        let mut dev=I2cRefCellDevice::new(self.bus);
+        let mut id=[0];let mut status=[0;2];let mut level=[0];
+        let ok=dev.write_read(0x34,&[3],&mut id).is_ok()&&id[0]==0x4a
+            &&dev.write_read(0x34,&[0],&mut status).is_ok()&&status[0]&8!=0
+            &&dev.write_read(0x34,&[0xa4],&mut level).is_ok()&&level[0]<=100;
+        crate::runtime::wall_clock::battery_update(if ok{Some(level[0])}else{None},ok&&(status[1]&0x60)==0x20);
+    }
+}
+#[embassy_executor::task]
+pub async fn telemetry(mut board:BoardTelemetry){
+    use embassy_time::{Duration,Instant,Timer};
+    let mut next=Instant::now().as_millis().saturating_add(5000);
+    loop{
+        if crate::runtime::wall_clock::take_rtc_write(){
+            let ok=crate::runtime::wall_clock::now().is_some_and(|(epoch,_)|board.save_rtc(epoch));
+            crate::runtime::wall_clock::rtc_result(ok);
+            if ok{info!("[rtc] state=saved_verified");}else{warn!("[rtc] state=save_failed");}
+        }
+        let now=Instant::now().as_millis();
+        if now>=next{board.sample_battery();next=now.saturating_add(5000);}
+        Timer::after(Duration::from_millis(250)).await;
     }
 }

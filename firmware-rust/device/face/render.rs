@@ -46,7 +46,8 @@ fn current_status()->stackchan_super_core::ui::status::Status{
         control::State::Station|control::State::Switching=>Network::Connecting,
         _=>Network::Offline,
     };
-    Status{clock:Clock::from_epoch(crate::runtime::wall_clock::now()),network}
+    let (battery,charging)=crate::runtime::wall_clock::battery();
+    Status{clock:Clock::from_epoch(crate::runtime::wall_clock::now()),network,battery,charging}
 }
 fn menu_wifi()->menu::WifiState{
     match control::state(){

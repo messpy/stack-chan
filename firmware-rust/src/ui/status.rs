@@ -16,11 +16,20 @@ impl Clock{
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
-pub struct Status{pub clock:Clock,pub network:Network}
+pub struct Status{pub clock:Clock,pub network:Network,pub battery:Option<u8>,pub charging:bool}
 impl Status{
     pub fn color(self,x:u16,y:u16)->u32{
         let (label,ink)=match self.network{Network::Offline=>("OFF",0xb8c0c8),Network::Connecting=>("WAIT",0xf0b44c),Network::Connected=>("Wi-Fi",0x42c878),Network::Ap=>("AP",0x42bde8)};
         if y<14&&font::pixel(label,x,y,28,0,12){return ink;}
+        let fill=if self.charging{0x42c878}else{TEXT};
+        if (2..24).contains(&x)&&(19..30).contains(&y){
+            if x==2||x==23||y==19||y==29{return MUTED;}
+            if self.battery.is_some_and(|n|u32::from(x-3)*100<u32::from(n)*20){return fill;}
+        }
+        if x==24&&(22..27).contains(&y){return MUTED;}
+        let mut digits=[b'0',b'0',b'0',b'%'];
+        if let Some(n)=self.battery.filter(|&n|n<=100){digits[0]+=n/100;digits[1]+=n/10%10;digits[2]+=n%10;let t=core::str::from_utf8(&digits).unwrap_or("--");let t=if n==0{"0%"}else{t.trim_start_matches('0')};if font::pixel(t,x,y,28,18,12){return TEXT;}}
+        else if font::pixel("--",x,y,28,18,12){return MUTED;}
         let b=self.clock.bytes();let t=core::str::from_utf8(&b).unwrap_or("--:--");
         let left=160u16.saturating_sub(font::width(t,24)/2);
         if font::pixel(t,x,y,left,10,24){return TEXT;}
