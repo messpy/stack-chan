@@ -24,3 +24,5 @@ pub fn restore(peripheral: FLASH<'static>) -> (Option<SettingsStore>, Settings) 
 }
 
 pub mod request;
+
+pub mod sd;
