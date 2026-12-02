@@ -15,7 +15,7 @@ pub async fn input(mut touch:TouchTy){
                 if point.is_some(){face::note_activity();}
                 let screen=face::visible_screen();
                 let qr=face::qr_visible();
-                let current=(screen,qr,face::qr_page());
+                let current=(screen,qr);
                 if last!=Some(current){blocked=true;tap.reset();last=Some(current);}
                 if blocked{if point.is_none(){blocked=false;}}
                 else if let Some(event)=tap.observe_end(point){
