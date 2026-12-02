@@ -673,7 +673,7 @@ export function startArchive(robot) {
   },1000);
   startWeb(robot,{
     autoOffline,openOffline,closeOffline,
-    bootSpeech(value){if(typeof value==='boolean')changeSettings(s=>{s.bootSpeak=value});return bootSpeechEnabled(getSettings());},
+    bootSpeech(value){if(typeof value==='boolean')changeSettings(s=>{s.bootSpeakOptIn=value;s.bootSpeak=value});return bootSpeechEnabled(getSettings());},
     diagnostics:()=>({wifi:getSettingsStatus(),signal:wifiDisplayStatus(),ai:directChatStatus(),volume:getVolume(),connection:autoOffline(),local:offlineStatus(),clock:localClockStatus()}),
     execute,
     preview:id=>id?monitor.frame(id):cameraPreview(robot),
