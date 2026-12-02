@@ -50,6 +50,7 @@ pub fn cancel()->Result<(),StorageError>{
     })
 }
 pub fn available()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.is_some())}
+pub fn generation()->u32{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.map_or(0,|s|s.generation))}
 pub fn status()->Status{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().status)}
 pub fn commit_requested()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().commit)}
 pub fn commit_ready()->bool{let now=embassy_time::Instant::now().as_millis();critical_section::with(|cs|{let m=MAILBOX.borrow(cs).borrow();m.commit&&now>=m.ready_at})}
