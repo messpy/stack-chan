@@ -282,3 +282,10 @@ Tap the top-right menu icon for a 160px right Drawer; tap its left-side apps ico
 
 ## Repeated AP and idle face
 Closing AP without a usable STA return switches to unconnected STA (radio remains initialized); open AP again from the existing Wi-Fi screen. Uncommitted profile changes are discarded. Flash writes remain disabled. Sleep face follows the original 10-minute dots and 30-minute Zzz overlay; touch or busy activity wakes it. The chip remains awake so alarms and timers continue. Physical verification required.
+
+## Integrated local Rust update (supersedes earlier face-only instructions)
+Use a clean dedicated checkout of stackchan-super-rust at an explicitly verified full commit, never the legacy ~/stackchan.sh TypeScript path. After installing the ESP Xtensa toolchain, run:
+
+    bash firmware-rust/device/update-cores3.sh --write --yes --commit FULL_COMMIT_SHA --mac EXPECTED_MAC --port /dev/ttyACM0 --local-ap
+
+`--check` instead of `--write` builds and performs the same verified backup/partition planning, without writing flash (USB reset still occurs). `--local-ap` creates or reuses a mode-0600 file at ~/.config/stackchan/rust-local-ap.json, with random dedicated AP credentials and web token. Starts offline; activate AP from Wi-Fi menu; no servo, IR, or mic opt-in by default. `--wifi-config` instead uses a private explicit configuration outside the repository. No fixture credentials. Uses a private esptool 5.1.0/pyserial 3.5 venv, host and Python regression tests, verified local build and app-only write, full readback and manual RST/180-second startup capture. All device data, logs and credentials stay local. Nonempty OTA metadata, security flags, identity mismatch, missing toolchain or app partition size mismatch stop before write. Do not erase/repartition to bypass. A passing build is not proof of compatible partitions or boot. No automatic GitHub merge or physical write is performed by CI. Flash settings persistence remains disabled.
