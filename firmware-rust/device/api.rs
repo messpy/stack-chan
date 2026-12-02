@@ -77,3 +77,6 @@ pub fn prompt(text:&str)->Result<Answer,Error>{
     }
     Ok(Answer{handled,reply})
 }
+
+/// Contract discovery, not a claim that physical devices or providers are ready.
+pub const CAPABILITIES:&str=r#"{"api_version":1,"transport":"http-ap","auth_header":"X-Stackchan-Token","camera":{"capture":"/api/camera/frame","status":"/api/camera/status","format":"rgb565be","width":128,"height":96},"ai":{"prompt":"/api/ai/text","status":"/api/ai/status","generative":false},"reminders":{"list":"/api/reminders","alarm":"/api/reminders/alarm/{hour}/{minute}/{daily|once}","timer":"/api/timer/start/{seconds}","stop_ringing":"/api/reminders/stop-ringing"},"audio":{"status":"/api/audio/status","play":"/api/audio/play","max_wav_bytes":48044},"settings":{"status":"/api/wifi/stage","save":"/api/settings/save","save_wifi":"/api/settings/save/wifi"},"sd":{"filesystem":false},"lan_http":false}"#;
