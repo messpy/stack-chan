@@ -89,7 +89,7 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
             warn!("[wifi] state=blocked reason=session_failed");
             break;
         }
-        if current==Mode::AccessPoint{let _=crate::storage::request::cancel();}
+        if current==Mode::AccessPoint{crate::runtime::sound::clip_clear();let _=crate::storage::request::cancel();}
         current = match current {
             Mode::Station if validate(Mode::AccessPoint, config::AP_SSID, config::AP_PASSWORD).is_ok()
                 && ap_allowed => Mode::AccessPoint,
