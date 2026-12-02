@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Capabilities, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -149,6 +149,7 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
             if it.next().is_some(){return Err(Reject::BadRequest);}
             route
         },
+        ("GET","/api/capabilities")=>Route::Capabilities,
         ("GET","/api/status") => Route::Status,
         ("GET","/api/ai/status") => Route::AiStatus,
         ("POST","/api/ai/text") => Route::AiText,
@@ -277,5 +278,17 @@ mod shared_io_tests{
         assert_eq!(route(b"POST /api/reminders/sound/timer/2 HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::ReminderTone(Some(Kind::Timer),Tone::High)));
         assert_eq!(route(b"POST /api/reminders/alarm/24/0/daily HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Err(Reject::BadRequest));
         assert_eq!(route(b"POST /api/head/jog/center HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Err(Reject::BadRequest));
+    }
+}
+
+#[cfg(test)]
+mod native_api_tests{
+    use super::*;
+    const TOKEN:&str="0123456789abcdef0123456789abcdef";
+    #[test]fn external_clients_use_same_authenticated_routes(){
+        assert_eq!(route(b"GET /api/capabilities HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",TOKEN),Err(Reject::Unauthorized));
+        assert_eq!(route(b"GET /api/capabilities HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::Capabilities));
+        assert_eq!(route(b"POST /api/reminders/stop-ringing HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::StopRinging));
+        assert_eq!(route(b"POST /api/settings/save HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::SettingsSave(false)));
     }
 }
