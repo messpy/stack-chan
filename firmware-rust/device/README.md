@@ -294,17 +294,19 @@ Use a clean dedicated checkout of stackchan-super-rust at an explicitly verified
 Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. Fresh double read/SHA256, chip identity, security, app image fit and full readback remain mandatory. No table or data partition rewrite. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
 
 
-## Two QR pages and browser categories (current behavior)
+## Simultaneous AP QR codes and browser categories (current behavior)
 
-The QR overlay has two labeled tabs: 1. Wi-Fi and 2. Browser.
-The first encodes dedicated WPA2 AP credentials only. The second encodes
-http://192.168.4.1/ without credentials or a web token. The Browser tab is
-disabled if the web server is not configured. A successful DHCP ACK
-transmission can automatically select Browser once per AP session when the
-Wi-Fi QR is visible; this does not prove client receipt or browser launch.
-Either tab can be selected manually; Close dismisses the overlay and a
-60-second timeout still applies after each successful draw. AP exit and
-alarm priority clear the QR. No captive portal or external network is required.
+Like stackchan-super archive-web.js, the screen has a white background
+and two simultaneous QR codes: left "1. 本体へ接続", right "2. 操作画面".
+The left encodes dedicated WPA2 AP credentials only. The right encodes
+http://192.168.4.1/ without credentials or a web token; the existing separate
+web token entry remains necessary. When HTTP is not configured the right
+column says unavailable instead. Each QR has a separate 152x152 region,
+four-module quiet zone and integer scaling (at least 2 px/module for V10).
+No DHCP-based switching or tabs. Only the bottom "戻る" button closes the
+overlay; touching either QR does not dismiss it. The 60-second timeout,
+reopen from Wi-Fi settings, AP exit and alarm priority remain unchanged.
+No captive portal or external network is required.
 
 The embedded browser page follows the stackchan-super
 firmware/host/app/archive-web-page.js category order and color palette:
