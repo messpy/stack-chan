@@ -22,7 +22,9 @@ pub fn start_timer(seconds:u32)->Result<(),Error>{if crate::storage::request::co
 pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}let epoch=epoch_ms().ok_or(Error::InvalidInput)?;critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.alarm(epoch,hour,minute,daily)?;s.selected=Some(id);Ok(())})}
 fn clear_pending(s:&mut State){if matches!(s.pending,Some(Sound::Reminder(..))){s.pending=None;s.sound=SoundState::Idle;}}
 pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if matches!(s.pending,Some(Sound::Reminder(Kind::Timer,_))){clear_pending(&mut s);}});}
-fn toggle_timer(){if matches!(status().phase,Phase::Running|Phase::Ringing){stop_timer()}else{let _=start_timer(180);}}
+pub fn cancel_alarms(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Alarm);if matches!(s.pending,Some(Sound::Reminder(Kind::Alarm,_))){clear_pending(&mut s);}});}
+pub fn stop_ringing(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.stop_ringing();clear_pending(&mut s);});}
+fn toggle_timer(){use crate::api::{self,Command};let cmd=if matches!(status().phase,Phase::Running|Phase::Ringing){Command::TimerStop}else{Command::TimerStart(180)};let _=api::execute(cmd);}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
 pub fn save_safe()->bool{
@@ -79,38 +81,57 @@ pub fn open_clock(){
 }
 pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
     use stackchan_super_core::ui::local_apps::Action::*;
-    if action==SaveSettings{let result=crate::storage::request::request_commit(false);log::info!("[storage] local_request={}",result.is_ok());return;}
+    use crate::api::{self,Command};
+    if action==SaveSettings{let result=api::save_settings(false);log::info!("[storage] local_request={}",result.is_ok());return;}
     if crate::storage::request::commit_requested(){return;}
-    let epoch=epoch_ms();
     if action==ClockSave{
         let parts=critical_section::with(|cs|STATE.borrow(cs).borrow().clock_parts);
         let epoch=parts.to_jst_epoch();
-        if let Some(e)=epoch{wall_clock::sync(e,540);}
-        critical_section::with(|cs|STATE.borrow(cs).borrow_mut().clock_result=if epoch.is_some(){1}else{2});
+        let synced=epoch.is_some_and(|e|api::execute(Command::ClockSync(e,540)).is_ok());
+        critical_section::with(|cs|STATE.borrow(cs).borrow_mut().clock_result=if synced{1}else{2});
         return;
     }
-    match action{IrSend=>{let _=ir::send();return;},Head(d)=>{let _=head::request(d);return;},_=>{}}
+    // Translate local UI drafts into the same commands as HTTP and AI.
+    // Release the state lock before dispatching to prevent nested borrows.
+    let draft=critical_section::with(|cs|STATE.borrow(cs).borrow().draft);
+    let command=match action{
+        TimerStart=>Some(Command::TimerStart(u32::from(draft.seconds))),
+        TimerCancel=>Some(Command::TimerStop),
+        AlarmArm=>Some(Command::AlarmAdd(draft.hour,draft.minute,draft.daily)),
+        AlarmCancel=>Some(Command::AlarmCancelAll),
+        AlarmStop|StopRinging=>Some(Command::StopRinging),
+        ReminderTone(k,t)=>Some(Command::ReminderTone(k,t)),
+        Volume(v)=>Some(Command::Volume(v)),
+        IrSend=>Some(Command::IrSend),
+        Head(d)=>Some(Command::Head(d)),
+        ReservationCancel=>critical_section::with(|cs|STATE.borrow(cs).borrow().selected).map(Command::ReminderCancel),
+        _=>None,
+    };
+    if let Some(command)=command{
+        let ok=api::execute(command).is_ok();
+        if ok&&matches!(command,Command::Volume(_)){let _=api::execute(Command::TestSound);}
+        if ok&&matches!(command,Command::ReminderCancel(_)){
+            critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.selected=None;select_relative(&mut s,true);});
+        }
+        return;
+    }
     critical_section::with(|cs|{
         let mut s=STATE.borrow(cs).borrow_mut();
         match action{
             TimerPreset(n)=>s.draft.seconds=n.clamp(10,7200),
             TimerAdjust(n)=>s.draft.seconds=(i32::from(s.draft.seconds)+i32::from(n)).clamp(10,7200) as u16,
-            TimerStart=>{let seconds=s.draft.seconds;if let Ok(id)=s.jobs.timer(now(),u32::from(seconds)){s.selected=Some(id);}},
-            TimerCancel=>{s.jobs.cancel_kind(Kind::Timer);clear_pending(&mut s);},
+            TimerStart|TimerCancel=>{},
             AlarmHour(n)=>s.draft.hour=(i16::from(s.draft.hour)+i16::from(n)).rem_euclid(24) as u8,
             AlarmMinute(n)=>s.draft.minute=(i16::from(s.draft.minute)+i16::from(n)).rem_euclid(60) as u8,
             AlarmRepeat=>s.draft.daily=!s.draft.daily,
-            AlarmArm=>{if let Some(epoch)=epoch{let d=s.draft;if let Ok(id)=s.jobs.alarm(epoch,d.hour,d.minute,d.daily){s.selected=Some(id);}}},
-            AlarmCancel=>{s.jobs.cancel_kind(Kind::Alarm);clear_pending(&mut s);},
-            AlarmStop|StopRinging=>{s.jobs.stop_ringing();clear_pending(&mut s);},
+            AlarmArm|AlarmCancel|AlarmStop|StopRinging=>{},
             ReservationNext=>select_relative(&mut s,true),
             ReservationPrev=>select_relative(&mut s,false),
-            ReservationCancel=>{if let Some(id)=s.selected{if s.jobs.cancel(id){clear_pending(&mut s);}}s.selected=None;select_relative(&mut s,true);},
-            ReminderTone(kind,tone)=>s.sounds.select(kind,tone),
+            ReservationCancel|ReminderTone(_,_)=>{},
             ClockAdjust(n)=>{let field=s.clock_field;s.clock_parts.adjust(field,n);s.clock_result=0;},
             ClockNext=>{s.clock_field=(s.clock_field+1)%5;s.clock_result=0;},
             ClockSave|SaveSettings|IrSend|Head(_)=>{},
-            Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
+            Volume(_)=>{},
         }
     });
 }
