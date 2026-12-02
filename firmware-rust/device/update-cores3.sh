@@ -40,7 +40,7 @@ done
 [[ "$SECONDS_CAPTURE" =~ ^[0-9]{2,3}$ ]] && ((10#$SECONDS_CAPTURE>=90 && 10#$SECONDS_CAPTURE<=600)) || fatal "seconds must be 90..600"
 [ -z "$LOCAL_AP" ] || [ -z "$CONFIG" ] || fatal "choose --local-ap or --wifi-config"
 [ "$(uname -s)" = Linux ] && [ "${GITHUB_ACTIONS:-}" != true ] || fatal "local Linux only"
-for cmd in git python3 cargo rustup flock udevadm fuser sha256sum mktemp tee; do command -v "$cmd" >/dev/null || fatal "missing $cmd"; done
+for cmd in git python3 cargo rustup flock udevadm fuser sha256sum mktemp tee realpath; do command -v "$cmd" >/dev/null || fatal "missing $cmd"; done
 [ "$(git -C "$ROOT" rev-parse HEAD)" = "$EXPECTED" ] || fatal "unexpected source commit"
 STATUS="$(git -C "$ROOT" status --porcelain --untracked-files=all)" || fatal "git status failed"
 [ -z "$STATUS" ] || fatal "source tree is not clean"

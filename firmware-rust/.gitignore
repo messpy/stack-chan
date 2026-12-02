@@ -1,1 +1,4 @@
 /target/
+
+# Host library test lock; device build lock is captured in private build receipt.
+/Cargo.lock
