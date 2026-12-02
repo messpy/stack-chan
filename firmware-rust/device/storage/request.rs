@@ -36,7 +36,7 @@ pub fn request_commit(allow_wifi:bool)->Result<(),StorageError>{
         if m.commit||m.status==Status::Saving{return Err(StorageError::Exhausted);}
         if m.pending.is_some()&&!allow_wifi{return Err(StorageError::Exhausted);}
         let mut s=m.pending.or(m.current).ok_or(StorageError::Unavailable)?;
-        s.volume=volume;s.sounds=sounds;s.alarms=alarms;
+        s.volume=volume;s.sounds=sounds;s.alarms=alarms;s.appearance=crate::face::appearance();
         s.encode()?;
         m.pending=Some(s);m.commit=true;m.ready_at=embassy_time::Instant::now().as_millis().saturating_add(800);m.status=Status::Saving;Ok(())
     })
