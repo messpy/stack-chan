@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -40,7 +40,6 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if request.len() > MAX_REQUEST { return Err(Reject::TooLarge); }
     let text = core::str::from_utf8(request).map_err(|_| Reject::BadRequest)?;
     let (head, body) = text.split_once("\r\n\r\n").ok_or(Reject::BadRequest)?;
-    if !body.is_empty() { return Err(Reject::BadRequest); }
     let mut lines = head.split("\r\n");
     let mut first = lines.next().ok_or(Reject::BadRequest)?.split(' ');
     let method = first.next().ok_or(Reject::BadRequest)?;
@@ -51,7 +50,7 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     let mut host = None;
     let mut origin = None;
     let mut auth = None;
-    let mut length = false;
+    let mut length = None;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(Reject::BadRequest)?;
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -66,8 +65,8 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         } else if name.eq_ignore_ascii_case("x-stackchan-token") {
             if auth.replace(value).is_some() { return Err(Reject::BadRequest); }
         } else if name.eq_ignore_ascii_case("content-length") {
-            if length || value != "0" { return Err(Reject::BadRequest); }
-            length = true;
+            if length.is_some() || value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) { return Err(Reject::BadRequest); }
+            length = Some(value.parse::<usize>().map_err(|_| Reject::BadRequest)?);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err(Reject::BadRequest);
         } else if name.eq_ignore_ascii_case("sec-fetch-site") && value == "cross-site" {
@@ -77,7 +76,17 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     if !matches!(host, Some(HOST | "192.168.4.1:80")) ||
        origin.is_some_and(|o| o != ORIGIN) { return Err(Reject::Forbidden); }
 
+    let wifi_body = method == "POST" && matches!(path, "/api/wifi/upsert" | "/api/wifi/remove");
+    if wifi_body {
+        if origin != Some(ORIGIN) || length != Some(body.len()) || body.is_empty() || body.len() > 192 {
+            return Err(Reject::BadRequest);
+        }
+    } else if !body.is_empty() || length.unwrap_or(0) != 0 {
+        return Err(Reject::BadRequest);
+    }
     let selected = match (method,path) {
+        ("POST","/api/wifi/upsert") => Route::WifiUpsert,
+        ("POST","/api/wifi/remove") => Route::WifiRemove,
         ("GET","/") => Route::Index,
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
@@ -122,6 +131,11 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
 mod tests {
     use super::*;
     const KEY: &str = "0123456789abcdef0123456789abcdef";
+    #[test] fn wifi_body_auth() {
+        let req = b"POST /api/wifi/upsert HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(route(req, KEY), Ok(Route::WifiUpsert));
+        assert_eq!(route(&req[..req.len()-1], KEY), Err(Reject::BadRequest));
+    }
     #[test] fn mic_auth(){
         assert_eq!(route(b"POST /api/mic/record HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
         assert_eq!(route(b"GET /api/mic/wav HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
