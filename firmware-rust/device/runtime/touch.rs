@@ -22,7 +22,7 @@ pub async fn input(mut touch:TouchTy){
                             blocked=true;
                             if let Some(action)=menu::hit(x,y){
                                 match action{
-                                    MenuAction::Wifi=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);face::close_menu();},
+                                    MenuAction::Wifi=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);if r==crate::network::control::Outcome::Accepted{face::close_menu();}},
                                     MenuAction::Qr=>{if face::toggle_qr(){face::close_menu();}},
                                     MenuAction::Timer=>{super::toggle_timer();face::close_menu();},
                                     MenuAction::Back=>face::close_menu(),

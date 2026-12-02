@@ -32,7 +32,7 @@ async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],wifi:menu
 fn menu_wifi()->menu::WifiState{
     match control::state(){
         control::State::Ap=>menu::WifiState::Ap,
-        control::State::Station=>menu::WifiState::Station,
+        control::State::Station if control::ap_allowed()=>menu::WifiState::Station,
         control::State::OfflineReady=>menu::WifiState::Ready,
         control::State::Switching=>menu::WifiState::Busy,
         _=>menu::WifiState::Unavailable,

@@ -26,6 +26,7 @@ fn glyph(b:u8)->[u8;7]{
         b'D'=>[30,17,17,17,17,17,30],
         b'E'=>[31,16,16,30,16,16,31],
         b'F'=>[31,16,16,30,16,16,16],
+        b'G'=>[14,17,16,23,17,17,14],
         b'I'=>[31,4,4,4,4,4,31],
         b'K'=>[17,18,20,24,20,18,17],
         b'L'=>[16,16,16,16,16,16,31],
@@ -81,6 +82,11 @@ mod tests{
         }
         assert_eq!(hit(0,0),None);
         assert_eq!(hit(320,240),None);
+    }
+    #[test]fn every_label_letter_has_a_glyph(){
+        for b in b"APPS WIFI STOP AP WIFI START AP WIFI BUSY WIFI UNAVAILABLE QR CODE QR AP ONLY TIMER TOGGLE BACK TO FACE"{
+            if *b!=b' ' {assert_ne!(glyph(*b),[0;7]);}
+        }
     }
     #[test]fn labels_and_background(){
         assert!(white_pixel(137+1,12,WifiState::Ap));

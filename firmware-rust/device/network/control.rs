@@ -13,6 +13,7 @@ static CONTROL:Mutex<Cell<Control>>=Mutex::new(Cell::new(Control{state:State::Un
 pub(crate) fn publish(state:State,allowed:bool){
     critical_section::with(|cs|CONTROL.borrow(cs).set(Control{state,allowed,pending:None}));
 }
+pub fn ap_allowed()->bool{critical_section::with(|cs|CONTROL.borrow(cs).get().allowed)}
 pub fn state()->State{critical_section::with(|cs|CONTROL.borrow(cs).get().state)}
 pub fn toggle_ap()->Outcome{
     critical_section::with(|cs|{
