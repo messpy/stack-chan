@@ -1,0 +1,21 @@
+[package]
+name = "stackchan-super-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+qrcodegen-no-heap = "=1.8.1"
+
+[build-dependencies]
+fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

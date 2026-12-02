@@ -1,0 +1,41 @@
+name: StackChan Rust core
+on:
+  push:
+    branches: [stackchan-super-rust]
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-core.yml'
+  pull_request:
+    paths:
+      - 'firmware-rust/**'
+      - '.github/workflows/stackchan-rust-core.yml'
+permissions:
+  contents: read
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Rust toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Run Rust unit tests
+        run: cargo +1.85.0 test --manifest-path firmware-rust/Cargo.toml
+      - name: Check release library
+        run: cargo +1.85.0 check --manifest-path firmware-rust/Cargo.toml --release
+      - name: Generate native face previews
+        run: cargo +1.85.0 run --manifest-path firmware-rust/Cargo.toml --example face_preview -- "$RUNNER_TEMP/face-preview"
+      - name: Preserve preview images
+        uses: actions/upload-artifact@v4
+        with:
+          name: stackchan-rust-face-preview
+          path: ${{ runner.temp }}/face-preview/*.pgm
+          if-no-files-found: error
+      - name: Test AP browser controls
+        run: node --test firmware-rust/device/test_web_ui.cjs
+      - name: Validate device evidence helpers
+        run: |
+          bash -n firmware-rust/device/backup-cores3.sh
+          bash -n firmware-rust/device/build-cores3.sh
+          bash -n firmware-rust/device/update-cores3.sh
+          python3 -m unittest discover -s firmware-rust/device -p 'test_*.py'
