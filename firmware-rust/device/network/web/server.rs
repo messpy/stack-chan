@@ -68,7 +68,11 @@ async fn stage_result(socket:&mut TcpSocket<'_>,result:Result<(),stackchan_super
 }
 async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
     let json = "application/json";
-    match web::route(request,config::WEB_TOKEN) {
+    let route=web::route(request,config::WEB_TOKEN);
+    if crate::storage::request::commit_requested()&&route.is_ok()&&request.starts_with(b"POST "){
+        reply(socket,"409 Conflict",json,"{\"error\":\"settings commit in progress\"}").await;return;
+    }
+    match route {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
@@ -168,8 +172,8 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
                 Status::Idle=>"idle",Status::Pending=>"pending",Status::Saving=>"saving",
                 Status::Saved=>"saved",Status::Failed=>"failed",
             };
-            let mut body=heapless::String::<128>::new();
-            let _=write!(body,"{{\"state\":\"{}\",\"available\":{},\"flash_commit_enabled\":{}}}",state,request::available(),request::available());
+            let mut body=heapless::String::<192>::new();
+            let _=write!(body,"{{\"state\":\"{}\",\"available\":{},\"flash_commit_enabled\":{},\"generation\":{}}}",state,request::available(),request::available(),request::generation());
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::SettingsSave(wifi))=>{
