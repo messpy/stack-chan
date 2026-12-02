@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -90,12 +90,14 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     } else if !body.is_empty() || length.unwrap_or(0) != 0 {
         return Err(Reject::BadRequest);
     }
-    if method == "POST" && path == "/api/wifi/cancel" && origin != Some(ORIGIN) { return Err(Reject::Forbidden); }
+    if method == "POST" && matches!(path,"/api/wifi/cancel"|"/api/settings/save"|"/api/settings/save/wifi") && origin != Some(ORIGIN) { return Err(Reject::Forbidden); }
     let selected = match (method,path) {
         ("POST","/api/wifi/upsert") => Route::WifiUpsert,
         ("POST","/api/wifi/remove") => Route::WifiRemove,
         ("GET","/api/wifi/stage") => Route::WifiStageStatus,
         ("POST","/api/wifi/cancel") => Route::WifiCancel,
+        ("POST","/api/settings/save")=>Route::SettingsSave(false),
+        ("POST","/api/settings/save/wifi")=>Route::SettingsSave(true),
         ("GET","/") => Route::Index,
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
