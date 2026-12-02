@@ -134,14 +134,19 @@ impl WifiQr {
     }
     /// Center in a vertical LCD region, reserving space for navigation.
     pub fn white_pixel_in(&self, x:i32, y:i32, top:i32, height:i32) -> bool {
-        let total = self.side + 8;
-        let scale = height.min(320) / total;
-        if scale < 1 { return false; }
-        let size = total * scale;
-        let dx = x - (320 - size) / 2;
-        let dy = y - top - (height - size) / 2;
-        if dx < 0 || dy < 0 || dx >= size || dy >= size { return false; }
-        !self.dark(dx / scale - 4, dy / scale - 4)
+        self.pixel_in(x,y,0,top,320,height).unwrap_or(false)
+    }
+    /// Some(true) is white, Some(false) is dark, None is outside the symbol.
+    /// Includes a four-module quiet zone and uses integer scaling only.
+    pub fn pixel_in(&self,x:i32,y:i32,left:i32,top:i32,width:i32,height:i32)->Option<bool>{
+        let total=self.side+8;
+        let scale=width.min(height)/total;
+        if scale<1{return None;}
+        let size=total*scale;
+        let dx=x-left-(width-size)/2;
+        let dy=y-top-(height-size)/2;
+        if dx<0||dy<0||dx>=size||dy>=size{return None;}
+        Some(!self.dark(dx/scale-4,dy/scale-4))
     }
 }
 
