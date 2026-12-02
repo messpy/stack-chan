@@ -75,6 +75,7 @@ async function status(){
   $("timerStatus").textContent=state.timer+" · 残り "+state.remaining_seconds+" 秒";
   $("audioStatus").textContent=speaker?"音量 "+state.volume+" · "+state.sound:"スピーカー未検出";
   $("touchStatus").textContent=state.touch?"タッチ検出済み":"タッチ未検出";
+  $("touchStatus").textContent+=" · SD起動時検出: "+(state.sd||"未確認")+"（未マウント）";
   $("requested").textContent=names[state.requested]||"不明";
   $("applied").textContent=names[state.applied]||"不明";
   await wifiStatus();
