@@ -104,3 +104,50 @@ an independently tested continuous buffered DMA design.
 
 New firmware builds and physical tests must pass before use; this document
 describes implemented source-level routes, not verified hardware behavior.
+
+
+## v1 incremental API (appearance, AP, health, jobs and events)
+
+All endpoints require the existing token; POST also requires the AP Origin.
+These endpoints coexist with legacy routes. The HTTP server remains AP-only.
+
+| Method | Path | Meaning |
+|---|---|---|
+| GET | /api/v1/display/status | Configured idle thresholds, status bar, actual face stage |
+| POST | /api/v1/display/config/{drowsy}/{sleep}/{show or hide} | Apply appearance policy in RAM |
+| POST | /api/v1/system/wake | Request wake from idle face |
+| GET | /api/v1/wifi/status | Wi-Fi session and link state |
+| POST | /api/v1/wifi/ap/start | Desired AP state on |
+| POST | /api/v1/wifi/ap/stop | Desired AP state off; HTTP connection will disappear |
+| GET | /api/v1/system/health | Observed peripheral readiness; CPU/RAM unavailable |
+| POST | /api/v1/jobs/camera | Queue camera capture |
+| POST | /api/v1/jobs/prompt | Queue text prompt (offline only, UTF-8 max 192 bytes) |
+| GET | /api/v1/jobs/{id} | Poll job phase |
+| GET | /api/v1/jobs/{id}/answer | Read completed text answer |
+| POST | /api/v1/jobs/{id}/frame | Consume completed RGB565 frame |
+| POST | /api/v1/jobs/{id}/cancel | Cancel queued job only |
+| POST | /api/v1/jobs/{id}/release | Release terminal job |
+| GET | /api/v1/events/{seq} | Last 16 command outcomes and job completions after sequence |
+
+Idle stages are measured from inactivity, default 600 and 1800 seconds.
+0 disables the individual stage; nonzero values must be 10..86400 seconds,
+and both enabled stages must be strictly ordered. Touch, menus, QR, ringing,
+and selected active hardware reset idle. This is a face/idle policy, NOT
+ESP32 light/deep sleep or power gating. Hidden face status bar is temporarily
+revealed by a tap for five seconds. Local settings offer presets; web/API
+supports arbitrary valid values. Explicit settings save persists the SCS5
+appearance fields and reboots, if a dedicated settings partition exists.
+SCS2/SCS3/SCS4 records decode with default appearance. Actual flash
+provisioning and physical reboot/restore remain unverified.
+
+One asynchronous job or retained result at a time, with a 60-second terminal
+retention limit; release a finished job to queue another immediately.
+Camera result ownership is transferred on the explicit frame POST; a lost
+response cannot be retried without a new capture. Running jobs cannot yet
+be cancelled. Camera runtime still requires AP mode. No generative AI yet.
+Events are volatile, reset at boot, and contain no credentials, prompt text
+or images. Accepted commands do not imply hardware completion.
+
+This is a partial implementation of the proposed API architecture. LAN/STA
+HTTP, USB/BLE/MCP, full streaming DMA, automation rules, generic resource
+arbitration, watchdog recovery and detailed CPU/RAM metrics are pending.
