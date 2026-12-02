@@ -28,9 +28,9 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, mut store: Op
     let mut sta = first;
     let mut remaining = profiles().skip(1);
     let mode = if restored.is_some() { Mode::Station } else if settings.wifi_configured {Mode::Off} else { config::MODE };
-    if validate(mode, if mode == Mode::Station { sta.map(|p| p.0).unwrap_or("") } else { config::SSID }, if mode == Mode::Station { sta.map(|p| p.1).unwrap_or("") } else { config::PASSWORD }).is_err() {
+    if mode!=Mode::Off && validate(mode, if mode == Mode::Station { sta.map(|p| p.0).unwrap_or("") } else { config::SSID }, if mode == Mode::Station { sta.map(|p| p.1).unwrap_or("") } else { config::PASSWORD }).is_err() {
         warn!("[wifi] state=failed reason=invalid_config");
-        return;
+        crate::storage::request::disable();return;
     }
     // Never start a provisioning AP with missing credentials or credentials
     // shared with any known station. No passwords or SSIDs are logged.
@@ -40,7 +40,7 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, mut store: Op
         && (config::MODE!=Mode::Station || (config::SSID!=config::AP_SSID&&config::PASSWORD!=config::AP_PASSWORD));
     let mut current=mode;
     let mut return_to_station=false;
-    if mode==Mode::AccessPoint&&!ap_allowed{control::publish(control::State::Unavailable,false);warn!("[wifi] state=disabled reason=invalid_ap_credentials");return;}
+    if mode==Mode::AccessPoint&&!ap_allowed{control::publish(control::State::Unavailable,false);warn!("[wifi] state=disabled reason=invalid_ap_credentials");crate::storage::request::disable();return;}
     if mode == Mode::Off {
         control::publish(if ap_allowed{control::State::OfflineReady}else{control::State::Unavailable},ap_allowed);
         info!("[wifi] state=offline reason=manual_ap_available");
