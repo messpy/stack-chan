@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -100,6 +100,12 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
         ("GET","/api/audio/status")=>Route::AudioStatus,
+        ("POST",p) if p.starts_with("/api/head/jog/")=>{
+            if origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
+            let d=crate::motion::direction(p.strip_prefix("/api/head/jog/").ok_or(Reject::BadRequest)?).ok_or(Reject::BadRequest)?;
+            if d==crate::motion::Direction::Center{return Err(Reject::BadRequest);}
+            Route::HeadJog(d)
+        },
         ("POST",p) if p.starts_with("/api/audio/")=>{
             if origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
             let rest=p.strip_prefix("/api/audio/").ok_or(Reject::BadRequest)?;
