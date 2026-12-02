@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -170,6 +171,51 @@ class Session:
         (self.run / "rust-app.sha256").write_text(sha256(image) + "\n")
         return image, data
 
+    def reuse_build(self):
+        # No arbitrary binary input: only a prior local flash run, with its
+        # successful build receipt, ELF hash, and matching image hash.
+        self.step = "resume_build"
+        source = self.args.resume_run.resolve()
+        parent = (Path.home() / "Stackchan_Projects/rust-backups").resolve()
+        require(source.parent == parent and source.name.startswith("rust-flash-"),
+                "resume requires prior private rust-flash run")
+        st = source.stat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                "resume directory must be private and owned by current user")
+        require(not (source / "write.log").exists(), "prior run attempted a write; do not resume")
+        def private_file(name):
+            path = source / name
+            st = path.lstat()
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                    "unsafe resume artifact: " + name)
+            return path
+        receipt = private_file("build.log").read_text(errors="replace")
+        matches = re.findall(r"^\[INFO\] BUILD PASS: (.+\.elf)$", receipt, re.M)
+        require(len(matches) == 1, "missing original successful build receipt")
+        elf = Path(matches[0]).resolve()
+        work = (Path.home() / "Stackchan_Projects/work").resolve()
+        require(elf.is_relative_to(work) and elf.name == "stackchan-super-rust-cores3.elf"
+                and elf.parent.parent.name == "runs" and elf.is_file(), "unexpected original ELF")
+        checks = (elf.parent / "SHA256SUMS").read_text().splitlines()
+        require(sha256(elf) + "  " + elf.name in checks, "original ELF SHA256 mismatch")
+        # Reconvert instead of trusting a mutable previous BIN.
+        previous = private_file("rust-app.bin")
+        digest = private_file("rust-app.sha256").read_text().strip()
+        require(re.fullmatch(r"[0-9a-f]{64}", digest) and sha256(previous) == digest,
+                "previous application SHA256 mismatch")
+        image = self.run / "rust-app.bin"
+        self.command("elf2image", [sys.executable, "-m", "esptool", "--chip", "esp32s3",
+                                 "elf2image", "--output", str(image), str(elf)])
+        self.command("image-info", [sys.executable, "-m", "esptool", "--chip", "esp32s3",
+                                    "image-info", str(image)])
+        require(sha256(image) == digest, "reconverted application differs from prior build")
+        data = image.read_bytes()
+        check_image(data)
+        (self.run / "rust-app.sha256").write_text(digest + "\n")
+        (self.run / "resume-source.txt").write_text(str(source) + "\n")
+        print("[INFO] PASS STEP=RESUME_BUILD; no Rust recompilation", flush=True)
+        return image, data
+
     def flash(self, image, offset):
         self.identity("prewrite-identity")
         self.security("prewrite-security")
@@ -244,7 +290,7 @@ class Session:
             require(after == original, "full restore readback mismatch")
             print("[INFO] PASS STEP=RESTORE_READBACK; press RST and verify original firmware")
             return
-        image, data = self.build()
+        image, data = self.reuse_build() if self.args.resume_run else self.build()
         before = self.backup()
         self.step = "partition_compatibility"
         app = select_app(before, len(data))
@@ -273,6 +319,7 @@ def main():
     p.add_argument("--mac", required=True, help="independently known chip MAC")
     p.add_argument("--wifi-config", type=Path)
     p.add_argument("--backup", type=Path)
+    p.add_argument("--resume-run", type=Path, help="reuse prior private successful build, reconvert ELF and verify SHA256")
     p.add_argument("--seconds", type=int, default=180)
     p.add_argument("--yes", action="store_true", help="approve reset/backup and requested write")
     args = p.parse_args()
@@ -282,6 +329,8 @@ def main():
         require(90 <= args.seconds <= 600, "boot capture must be 90..600 seconds")
         require((args.mode == "restore") == bool(args.backup), "--backup required only for restore")
         require(args.mode != "restore" or not args.wifi_config, "no build config for restore")
+        require(not args.resume_run or (args.mode != "restore" and not args.wifi_config),
+                "resume is exclusive with restore and new Wi-Fi configuration")
         session = Session(args)
         session.execute()
         return 0

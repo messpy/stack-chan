@@ -2,7 +2,7 @@ import hashlib
 import struct
 import unittest
 from check_boot import validate, STAGES
-from backup_check import partition_table, macs
+from backup_check import partition_table, macs, LEGACY_CORES3
 
 def boot():
     return "\n".join("[startup] "+x for x in STAGES) + "\n" + "\n".join(
@@ -28,6 +28,22 @@ class Checks(unittest.TestCase):
         self.assertEqual(partition_table(sector, 16*1024*1024)[0]["label"],"factory")
         with self.assertRaises(ValueError):
             partition_table(sector[:40]+b"X"+sector[41:],16*1024*1024)
+    def test_legacy_exact_layout_only(self):
+        rows = b"".join(struct.pack("<HBBII16sI", 0x50aa, k, s, o, n, name.encode(), f)
+                        for name,k,s,o,n,f in LEGACY_CORES3)
+        sector = rows.ljust(4096,b"\xff")
+        self.assertEqual(partition_table(sector, 16*1024*1024)[2]["offset"],0x10000)
+        for pos in (0, 4, 32*2+8, 32*3+12, 0x200):
+            bad = bytearray(sector)
+            bad[pos] ^= 1
+            with self.assertRaises(ValueError):
+                partition_table(bad,16*1024*1024)
+        with self.assertRaises(ValueError):
+            partition_table(sector,32*1024*1024)
+        # A corrupt MD5 record must not be accepted as legacy.
+        wrong=(rows+b"\xeb\xeb"+b"\xff"*14+b"\x00"*16).ljust(4096,b"\xff")
+        with self.assertRaisesRegex(ValueError,"MD5 mismatch"):
+            partition_table(wrong,16*1024*1024)
     def test_mac(self):
         self.assertEqual(macs("MAC: AA:BB:CC:DD:EE:FF"),{"aa:bb:cc:dd:ee:ff"})
 

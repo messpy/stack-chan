@@ -15,6 +15,17 @@ def sha256(path):
             h.update(chunk)
     return h.hexdigest()
 
+# Only the exact 16 MiB legacy CoreS3 layout observed in the physical
+# double-read backup is accepted without an MD5 record. Unknown legacy layouts
+# remain rejected; an invalid MD5 never falls back to this compatibility path.
+LEGACY_CORES3 = (
+    ("nvs", 1, 2, 0x9000, 0x6000, 0),
+    ("phy_init", 1, 1, 0xf000, 0x1000, 0),
+    ("factory", 0, 0, 0x10000, 0xf90000, 0),
+    ("xs", 0x40, 1, 0xfa0000, 0x40000, 0),
+    ("storage", 1, 0x82, 0xfe0000, 0x10000, 0),
+)
+
 def partition_table(blob, flash_size):
     if len(blob) != 0x1000:
         raise ValueError("partition table sector length")
@@ -29,11 +40,19 @@ def partition_table(blob, flash_size):
             if blob[i+32:] != b"\xff" * (len(blob)-i-32):
                 raise ValueError("unexpected bytes after partition checksum")
             break
+        if entry == b"\xff" * 32:
+            actual = tuple((e["label"], e["type"], e["subtype"], e["offset"], e["size"], e["flags"]) for e in entries)
+            if flash_size != 16 * 1024 * 1024 or actual != LEGACY_CORES3:
+                raise ValueError("unknown checksum-less partition layout")
+            if blob[i:] != b"\xff" * (len(blob)-i):
+                raise ValueError("unexpected data after legacy partition table")
+            verified = True
+            break
         if entry[:2] != b"\xaa\x50":
             raise ValueError("invalid partition entry or missing checksum")
         _, kind, subtype, offset, size, label, flags = struct.unpack("<HBBII16sI", entry)
         name = label.split(b"\0", 1)[0].decode("ascii")
-        if not name or not size or offset < 0x9000 or offset % 0x1000 or size % 0x1000 or offset + size > flash_size:
+        if not name or any(e["label"] == name for e in entries) or not size or offset < 0x9000 or offset % 0x1000 or size % 0x1000 or offset + size > flash_size:
             raise ValueError("invalid partition range")
         if any(offset < e["offset"] + e["size"] and e["offset"] < offset + size for e in entries):
             raise ValueError("overlapping partitions")
@@ -64,6 +83,8 @@ def verify(run, expected):
         stream.seek(0x8000)
         sector = stream.read(0x1000)
     entries = partition_table(sector, size)
+    if sector[32*len(entries):32*len(entries)+2] == b"\xff\xff":
+        print("[WARN] Exact legacy CoreS3 partition layout matched; no table MD5; independent full-flash SHA256 verified")
     (run / "partition-table.bin").write_bytes(sector)
     (run / "partition-table.json").write_text(json.dumps(entries, indent=2) + "\n")
     (run / "SHA256SUMS").write_text(

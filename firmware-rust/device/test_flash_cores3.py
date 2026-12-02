@@ -31,6 +31,15 @@ class FlashPlanTests(unittest.TestCase):
         for ota in (False, True):
             self.assertEqual(flash.select_app(fixture(ota), 12345)["offset"], 0x10000)
 
+    def test_physical_legacy_layout(self):
+        from backup_check import LEGACY_CORES3
+        data=bytearray(b"\xff"*flash.CAPACITY)
+        data[0]=data[0x10000]=0xe9
+        table=b"".join(struct.pack("<HBBII16sI",0x50aa,k,s,o,n,name.encode(),f)
+                       for name,k,s,o,n,f in LEGACY_CORES3)
+        data[0x8000:0x8000+len(table)]=table
+        app=flash.select_app(data,797056)
+        self.assertEqual((app["offset"],app["size"]),(0x10000,0xf90000))
     def test_active_ota_refused(self):
         with self.assertRaisesRegex(ValueError, "nonempty OTA"):
             flash.select_app(fixture(True, True), 12345)
