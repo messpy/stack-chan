@@ -1,5 +1,5 @@
 //! Local application state and hardware adapters.
-mod sound;
+pub mod sound;
 mod touch;
 pub mod head;
 pub mod ir;
