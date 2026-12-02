@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Capabilities, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -91,7 +91,25 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         return Err(Reject::BadRequest);
     }
     if method == "POST" && matches!(path,"/api/wifi/cancel"|"/api/settings/save"|"/api/settings/save/wifi") && origin != Some(ORIGIN) { return Err(Reject::Forbidden); }
+    if method=="POST"&&path.starts_with("/api/v1/")&&origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
     let selected = match (method,path) {
+        ("GET","/api/v1/capabilities")=>Route::Capabilities,
+        ("GET","/api/v1/system/status")=>Route::Status,
+        ("GET","/api/v1/system/health")=>Route::Health,
+        ("GET","/api/v1/wifi/status"|"/api/v1/wifi/ap/status")=>Route::WifiStatus,
+        ("POST","/api/v1/wifi/ap/start")=>Route::ApStart,
+        ("POST","/api/v1/wifi/ap/stop")=>Route::ApStop,
+        ("GET","/api/v1/display/status"|"/api/v1/power/status")=>Route::AppearanceStatus,
+        ("POST","/api/v1/system/wake")=>Route::Wake,
+        ("POST",p) if p.starts_with("/api/v1/display/config/")=>{
+            let mut it=p.strip_prefix("/api/v1/display/config/").ok_or(Reject::BadRequest)?.split('/');
+            let drowsy_seconds=it.next().ok_or(Reject::BadRequest)?.parse().map_err(|_|Reject::BadRequest)?;
+            let sleep_seconds=it.next().ok_or(Reject::BadRequest)?.parse().map_err(|_|Reject::BadRequest)?;
+            let status_bar=match it.next(){Some("show")=>true,Some("hide")=>false,_=>return Err(Reject::BadRequest)};
+            let a=crate::power::idle::Appearance{drowsy_seconds,sleep_seconds,status_bar};
+            if it.next().is_some()||!a.valid(){return Err(Reject::BadRequest);}
+            Route::AppearanceSet(a)
+        },
         ("POST","/api/wifi/upsert") => Route::WifiUpsert,
         ("POST","/api/wifi/remove") => Route::WifiRemove,
         ("GET","/api/wifi/stage") => Route::WifiStageStatus,
@@ -292,3 +310,14 @@ mod native_api_tests{
         assert_eq!(route(b"POST /api/settings/save HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",TOKEN),Ok(Route::SettingsSave(false)));
     }
 }
+
+#[cfg(test)]mod appearance_api_tests{
+use super::*;
+const KEY:&str="0123456789abcdef0123456789abcdef";
+#[test]fn configuration_and_auth(){
+let req=b"POST /api/v1/display/config/60/300/hide HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n";
+assert_eq!(route(req,KEY),Ok(Route::AppearanceSet(crate::power::idle::Appearance{drowsy_seconds:60,sleep_seconds:300,status_bar:false})));
+assert_eq!(route(req,"ffffffffffffffffffffffffffffffff"),Err(Reject::Unauthorized));
+assert_eq!(route(b"POST /api/v1/display/config/300/60/show HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::BadRequest));
+assert_eq!(route(b"POST /api/v1/wifi/ap/stop HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
+}}
