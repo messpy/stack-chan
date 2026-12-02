@@ -1,7 +1,6 @@
 //! Local-only WPA2 access point, one client; no Internet sharing; authenticated local web UI.
 use embassy_executor::Spawner;
 use embassy_net::{Config, Ipv4Cidr, StackResources, StaticConfigV4};
-use embassy_time::{Duration,Timer};
 use esp_radio::wifi::{self, Interface, WifiController, ap::AccessPointConfig};
 use log::{info,warn};
 use super::{config,dhcp};
@@ -35,5 +34,8 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
     };
     embassy_futures::select::select3(task.run(),services,stop).await;
     info!("[wifi] mode=ap state=services_stopped");
-    // Controller remains owned by the network manager.
+    // Stop the radio only after DHCP, HTTP and runner futures have been dropped.
+    if controller.stop_async().await.is_err() {
+        warn!("[wifi] mode=ap state=failed reason=radio_stop");
+    }
 }
