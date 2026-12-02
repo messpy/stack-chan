@@ -47,6 +47,28 @@ impl Profiles {
     }
 }
 
+/// Body format: SSID, LF, password for upsert; SSID alone for removal.
+/// No credentials are included in the request URL or returned in errors.
+pub fn apply_web_change(profiles: &mut Profiles, body: &str, remove: bool) -> Result<(), StorageError> {
+    let (ssid, password) = if remove { (body, "") } else {
+        body.split_once('\n').ok_or(StorageError::Invalid)?
+    };
+    if ssid.is_empty() || ssid.len() > 32 || ssid.chars().any(char::is_control) {
+        return Err(StorageError::Invalid);
+    }
+    if remove {
+        return if profiles.remove(ssid.as_bytes()) { Ok(()) } else { Err(StorageError::Invalid) };
+    }
+    if !(8..=63).contains(&password.len()) || !password.bytes().all(|b| (32..=126).contains(&b)) {
+        return Err(StorageError::Invalid);
+    }
+    let mut p = WifiProfile { ssid: [0;32], ssid_len: ssid.len() as u8,
+        password: [0;63], password_len: password.len() as u8 };
+    p.ssid[..ssid.len()].copy_from_slice(ssid.as_bytes());
+    p.password[..password.len()].copy_from_slice(password.as_bytes());
+    profiles.upsert(p)
+}
+
 impl Default for Profiles {
     fn default() -> Self { Self::new() }
 }
@@ -58,6 +80,17 @@ mod tests {
         let mut ssid = [0; 32];
         ssid[0] = id;
         WifiProfile { ssid, ssid_len: 1, password: [0; 63], password_len: 0 }
+    }
+    #[test]
+    fn web_change() {
+        let mut p = Profiles::new();
+        assert!(apply_web_change(&mut p, "自宅\npassword123", false).is_ok());
+        assert_eq!(p.iter().count(), 1);
+        assert!(apply_web_change(&mut p, "自宅\nshort", false).is_err());
+        assert!(apply_web_change(&mut p, "自宅\npassword456", false).is_ok());
+        assert_eq!(p.iter().count(), 1);
+        assert!(apply_web_change(&mut p, "自宅", true).is_ok());
+        assert_eq!(p.iter().count(), 0);
     }
     #[test]
     fn bounded_registry() {
