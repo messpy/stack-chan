@@ -25,7 +25,14 @@ pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borro
 fn toggle_timer(){if matches!(status().phase,Phase::Running|Phase::Ringing){stop_timer()}else{let _=start_timer(180);}}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
-pub fn save_safe()->bool{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()})}
+pub fn save_safe()->bool{
+    let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
+    local&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
+    &&!matches!(head::status().0,head::State::Queued|head::State::Commanded)
+    &&!matches!(ir::status().0,ir::State::Learning|ir::State::Sending)
+    &&!matches!(mic::status().0,mic::State::Queued|mic::State::Recording)
+}
+pub fn restore_volume(v:u8){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().volume=v.min(100));}
 pub fn settings_snapshot()->(u8,Sounds,[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();(s.volume,s.sounds,s.jobs.saved_alarms())})}
 pub fn restore_alarms(alarms:[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){let epoch=epoch_ms();critical_section::with(|cs|STATE.borrow(cs).borrow_mut().jobs.restore_alarms(alarms,epoch));}
 pub fn restore_sounds(sounds:Sounds){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds=sounds);}
