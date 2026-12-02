@@ -8,6 +8,9 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[dependencies]
+qrcodegen-no-heap = "=1.8.1"
+
 [profile.release]
 opt-level = "s"
 lto = true
