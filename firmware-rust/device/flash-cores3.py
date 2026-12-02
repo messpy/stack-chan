@@ -12,12 +12,13 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from backup_check import macs, partition_table, sha256, verify
+from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
 from check_boot import validate as validate_boot
 
 ROOT = Path(__file__).resolve().parent
@@ -63,6 +64,22 @@ def select_app(flash, image_size):
     require(0 < image_size and padded <= app["size"], "image exceeds app partition")
     return app
 
+
+def settings_table(flash):
+    """Only append a dedicated entry to the exact observed legacy layout."""
+    require(len(flash)==CAPACITY, "unexpected flash capacity")
+    sector=flash[0x8000:0x9000]
+    entries=partition_table(sector,len(flash))
+    rows=tuple((e["label"],e["type"],e["subtype"],e["offset"],e["size"],e["flags"]) for e in entries)
+    if rows==LEGACY_CORES3+(SETTINGS_ENTRY,):
+        return None
+    require(rows==LEGACY_CORES3 and sector[160:]==b"\xff"*(4096-160), "unsupported provisioning layout")
+    name,kind,sub,base,size,flags=SETTINGS_ENTRY
+    require(flash[base:base+size]==b"\xff"*size,"settings target is not erased; refusing")
+    entry=struct.pack("<HBBII16sI",0x50aa,kind,sub,base,size,name.encode(),flags)
+    result=(sector[:160]+entry).ljust(4096,b"\xff")
+    partition_table(result,len(flash))
+    return result
 
 def check_image(image):
     require(len(image) >= 24 and image[0] == 0xe9, "invalid ESP application image")
@@ -216,15 +233,15 @@ class Session:
         print("[INFO] PASS STEP=RESUME_BUILD; no Rust recompilation", flush=True)
         return image, data
 
-    def flash(self, image, offset):
-        self.identity("prewrite-identity")
-        self.security("prewrite-security")
-        self.identity("final-identity")
+    def flash(self, image, offset, prefix=""):
+        self.identity(prefix+"prewrite-identity")
+        self.security(prefix+"prewrite-security")
+        self.identity(prefix+"final-identity")
         self.step = "write"
         self.write_started = True
-        log = self.esp("write", "write-flash", hex(offset), image)
+        log = self.esp(prefix+"write", "write-flash", hex(offset), image)
         require(macs(log) == {self.mac}, "write chip MAC not confirmed")
-        log = self.esp("readback", "read-flash", "0", "ALL", self.run / "after.bin")
+        log = self.esp(prefix+"readback", "read-flash", "0", "ALL", self.run / (prefix+"after.bin"))
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
         return (self.run / "after.bin").read_bytes()
 
@@ -299,6 +316,8 @@ class Session:
             "app": app, "image_sha256": sha256(image), "image_size": len(data),
             "backup_sha256": hashlib.sha256(before).hexdigest(),
         }, indent=2) + "\n")
+        table=settings_table(before) if self.args.provision_settings else None
+        if table is not None: print("[INFO] Settings provisioning plan: append 8 KiB at 0xff0000; existing entries unchanged")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write; press RST to resume original")
             return
@@ -308,6 +327,13 @@ class Session:
         self.step = "verify_readback"
         compare_app_write(before, after, app, data)
         print("[INFO] PASS STEP=FLASH_READBACK; non-app sectors unchanged", flush=True)
+        if table is not None:
+            self.step="provision_settings"
+            path=self.run/"settings-partition.bin"
+            path.write_bytes(table)
+            final=self.flash(path,0x8000,"settings-")
+            require(final[0x8000:0x9000]==table and final[:0x8000]==after[:0x8000] and final[0x9000:]==after[0x9000:],"partition readback mismatch")
+            print("[INFO] PASS STEP=SETTINGS_PARTITION; all other bytes unchanged",flush=True)
         self.boot()
 
 
@@ -320,11 +346,13 @@ def main():
     p.add_argument("--wifi-config", type=Path)
     p.add_argument("--backup", type=Path)
     p.add_argument("--resume-run", type=Path, help="reuse prior private successful build, reconvert ELF and verify SHA256")
+    p.add_argument("--provision-settings",action="store_true",help="explicitly append dedicated settings partition to verified legacy layout")
     p.add_argument("--seconds", type=int, default=180)
     p.add_argument("--yes", action="store_true", help="approve reset/backup and requested write")
     args = p.parse_args()
     session = None
     try:
+        require(not args.provision_settings or args.mode!="restore","provisioning is not restore")
         require(args.yes, "--yes required: even check resets the device")
         require(90 <= args.seconds <= 600, "boot capture must be 90..600 seconds")
         require((args.mode == "restore") == bool(args.backup), "--backup required only for restore")
