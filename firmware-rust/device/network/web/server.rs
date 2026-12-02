@@ -121,7 +121,7 @@ async fn read_and_handle(socket:&mut TcpSocket<'_>, request:&mut [u8;MAX_REQUEST
     }
 }
 
-pub async fn serve(stack:Stack<'static>) {
+pub async fn serve(stack:Stack<'_>) {
     if config::WEB_TOKEN.len()!=32 {
         info!("[web] state=disabled reason=no_token");
         return;
