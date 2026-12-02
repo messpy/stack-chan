@@ -64,6 +64,8 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             }else{let _=body.push_str("{\"epoch\":null,\"rtc_persisted\":false}");}
             reply(socket,"200 OK",json,&body).await;
         }
+        Ok(Route::WifiUpsert | Route::WifiRemove) =>
+            reply(socket,"503 Service Unavailable",json,"{\"error\":\"settings write unavailable\"}").await,
         Ok(Route::Status) => {
             let (requested,applied)=face::expression_status();
             let mut body=heapless::String::<512>::new();
