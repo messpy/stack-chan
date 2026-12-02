@@ -8,9 +8,11 @@ const source=readFileSync(path.join(assets,"app.js"),"utf8");
 const html=readFileSync(path.join(assets,"index.html"),"utf8");
 function browser(){
   const elements=new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],{value:"",disabled:true,textContent:"",addEventListener(name,fn){this[name]=fn;}}]));
+  const tabs=[...html.matchAll(/data-category-link="([^"]+)"/g)].map(m=>({dataset:{categoryLink:m[1]},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(k,fn){this[k]=fn;},focus(){}}));
+  const panels=[...html.matchAll(/data-category="([^"]+)"/g)].map(m=>({dataset:{category:m[1]},hidden:m[1]!=="talk"}));
   let pending=false;
   const calls=[];
-  const ctx=vm.createContext({document:{getElementById:id=>elements.get(id),querySelectorAll:()=>[]},
+  const ctx=vm.createContext({document:{getElementById:id=>elements.get(id),querySelectorAll:selector=>selector==="[data-category-link]"?tabs:selector==="[data-category]"?panels:[]},
     TextEncoder,AbortSignal,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
       calls.push([url,options]);
       let data={};
@@ -20,7 +22,7 @@ function browser(){
       return {ok:true,json:async()=>data};
     }});
   vm.runInContext(source,ctx);
-  return {elements,calls,ctx};
+  return {elements,calls,ctx,tabs,panels};
 }
 test("SSID bytes and WPA2 password limits",()=>{
   const {ctx}=browser();
@@ -48,4 +50,25 @@ test("authenticated staging clears password, blocks another edit, then cancels",
   await elements.get("wifiCancel").click();
   assert.equal(calls[2][0],"/api/wifi/cancel");
   assert.equal(elements.get("wifiUpsert").disabled,false);
+});
+
+test("five stackchan-super categories switch independently of API and auth",()=>{
+  const {ctx,tabs,panels,calls,elements}=browser();
+  assert.deepEqual(tabs.map(t=>t.dataset.categoryLink),["talk","control","records","audio","settings"]);
+  tabs[4].click();
+  assert.deepEqual(panels.map(p=>p.hidden),[true,true,true,true,false]);
+  assert.equal(tabs[4].attrs["aria-selected"],"true");
+  assert.equal(tabs[0].attrs["aria-selected"],"false");
+  assert.equal(elements.get("wifiUpsert").disabled,true);
+  assert.equal(vm.runInContext('showCategory("unknown")',ctx),false);
+  assert.equal(calls.length,0);
+  tabs[4].keydown({key:"ArrowRight",preventDefault(){}});
+  assert.equal(panels[0].hidden,false);
+});
+test("unimplemented feature buttons are explicitly disabled",()=>{
+  const pending=[...html.matchAll(/<section class="pending">[\s\S]*?<\/section>/g)];
+  assert.ok(pending.length>=8);
+  for(const [section] of pending)assert.match(section,/<button type="button" disabled>/);
+  const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
+  assert.equal(new Set(ids).size,ids.length);
 });
