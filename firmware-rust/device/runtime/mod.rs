@@ -63,7 +63,9 @@ fn epoch_ms()->Option<i64>{
 }
 pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     use stackchan_super_core::ui::local_apps::View;
-    let clock_ready=epoch_ms().is_some_and(|x|(1_700_000_000_000..4_102_444_800_000).contains(&x));
+    let epoch=epoch_ms();
+    let ring_clock=epoch.and_then(|e|stackchan_super_core::system::clock::japanese_clock(e).ok());
+    let clock_ready=epoch.is_some_and(|x|(1_700_000_000_000..4_102_444_800_000).contains(&x));
     let rtc_state=wall_clock::rtc_state();
     let (ir_state,ir_count)=ir::status();
     let (head_state,_)=head::status();
@@ -72,7 +74,7 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();let t=s.jobs.first(Kind::Timer,now());let a=s.jobs.first(Kind::Alarm,now());let selected=s.jobs.rows(now()).into_iter().flatten().find(|r|Some(r.id)==s.selected);View{
         clock_parts:s.clock_parts,clock_field:s.clock_field,clock_result:s.clock_result,rtc_state,ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:t.map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running}),remaining:t.map_or(0,|r|r.remaining),alarm:a.map_or(AlarmPhase::Idle,|r|if r.ringing{AlarmPhase::Ringing}else{AlarmPhase::Armed}),
         armed_hour:a.map_or(7,|r|r.hour),armed_minute:a.map_or(0,|r|r.minute),armed_daily:a.is_some_and(|r|r.daily),selected,count:s.jobs.count() as u8,sounds:s.sounds,
-        clock_ready,volume:s.volume,speaker:s.speaker,storage_state,appearance
+        clock_ready,ring_clock,volume:s.volume,speaker:s.speaker,storage_state,appearance
     }})
 }
 pub fn ringing()->bool{critical_section::with(|cs|{STATE.borrow(cs).borrow().jobs.ringing()})}
