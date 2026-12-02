@@ -5,19 +5,11 @@ mod station;
 mod access_point;
 mod web;
 use embassy_executor::Spawner;
-use embassy_net::{Runner, StackResources};
+use embassy_net::StackResources;
 use esp_hal::{peripherals::WIFI, rng::Rng};
-use esp_radio::wifi::{self, Interface};
+use esp_radio::wifi;
 use log::{info,warn};
-use static_cell::StaticCell;
 use stackchan_super_core::network::wifi::{Mode, validate};
-
-static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
-
-#[embassy_executor::task]
-async fn runner(mut runner: Runner<'static, Interface<'static>>) {
-    runner.run().await;
-}
 
 #[embassy_executor::task]
 pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Option<crate::storage::SettingsStore>, _settings: stackchan_super_core::storage::multi::Settings) {
@@ -36,9 +28,10 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         Err(_) => { warn!("[wifi] state=failed reason=radio_init"); return; }
     };
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
+    let mut resources=StackResources::<3>::new();
     match mode {
-        Mode::Station => station::run(spawner, controller, interfaces.station, seed).await,
-        Mode::AccessPoint => access_point::run(spawner, controller, interfaces.access_point, seed).await,
+        Mode::Station => station::run(spawner, controller, interfaces.station, seed, &mut resources).await,
+        Mode::AccessPoint => access_point::run(spawner, controller, interfaces.access_point, seed, &mut resources).await,
         Mode::Off => {}
     }
 }
