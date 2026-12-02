@@ -94,7 +94,7 @@ impl Card {
                 match s.transfer(0xff)?{0xfe=>{token=true;break},0xff=>{},_=>return Err(Error::Response)}
             }
             if !token{return Err(Error::Timeout)}
-            out.fill(0xff);spi.transfer_bytes(out)?;
+            out.fill(0xff);s.transfer_bytes(out)?;
             let crc=u16::from_be_bytes([s.transfer(0xff)?,s.transfer(0xff)?]);
             if data_crc(out)!=crc{return Err(Error::Crc)} Ok(())
         })

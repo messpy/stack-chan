@@ -8,7 +8,7 @@ static HEAD_EXECUTOR:StaticCell<esp_rtos::embassy::Executor>=StaticCell::new();
 static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 pub fn start() -> ! {
-    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera) = board::initialize();
+    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera,sd) = board::initialize();
     let (store, settings) = crate::storage::restore(flash);
     runtime::init(speaker.is_some(),touch.is_some());
     runtime::restore_volume(settings.volume);
@@ -26,7 +26,7 @@ pub fn start() -> ! {
     }
     let executor = EXECUTOR.init(esp_rtos::embassy::Executor::new());
     executor.run(move |spawner| {
-        spawner.spawn(face::render(display).unwrap());
+        spawner.spawn(face::render(display,sd).unwrap());
         info!("[startup] component=face-task state=spawned");
         spawner.spawn(runtime::clock().unwrap());
         spawner.spawn(runtime::jobs::run().unwrap());

@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
+pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>, crate::storage::sd::Service) {
     let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     // AP/mic link exceeded the internal DRAM stack boundary by ~22 KiB.
     // Leave 32 KiB more room for static tasks/DMA. Runtime heap headroom
@@ -19,6 +19,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     // both CS lines must be high before changing its direction.
     static SD_SELECT:StaticCell<Output<'static>>=StaticCell::new();
     let sd_cs=SD_SELECT.init(Output::new(peripherals.GPIO4,Level::High,OutputConfig::default()));
+    let mut sd_card=None;
     {
         let _lcd_cs=Output::new(peripherals.GPIO3.reborrow(),Level::High,OutputConfig::default());
         match Spi::new(peripherals.SPI2.reborrow(),SpiConfig::default()
@@ -26,7 +27,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
             Ok(spi)=>{
                 let spi=spi.with_sck(peripherals.GPIO36.reborrow())
                     .with_mosi(peripherals.GPIO37.reborrow()).with_miso(peripherals.GPIO35.reborrow());
-                crate::storage::sd::probe(spi,&mut *sd_cs,Delay::new());
+                sd_card=crate::storage::sd::probe(spi,&mut *sd_cs,Delay::new());
             },
             Err(_)=>warn!("[sd] state=unavailable reason=spi_init"),
         }
@@ -35,6 +36,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     // No flash access. Servo power only in an explicitly opted-in build.
     let display = init_display(peripherals.SPI2, peripherals.DMA_CH1, peripherals.GPIO36,
         peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay);
+    let sd=crate::storage::sd::Service::discover(display,sd_cs,sd_card);
     let touch = init_touch(bus);
     // BCLK and WS are shared; never connect two independently clocked I2S masters.
     let (speaker,mic)=if crate::network::config::MIC_ENABLED {
@@ -86,7 +88,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
             Err(_)=>{warn!("[camera] state=unavailable reason=controller");None}
         }
     }else{None};
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera)
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera,sd)
 }
 
 impl ScsHead {
@@ -232,5 +234,35 @@ impl CameraSensor{
         let ok=self.read(0x24)==Some(0xa6);
         if ok{info!("[camera] state=sensor_configured width=128 height=96");}
         ok
+    }
+}
+
+
+// GPIO35 is LCD DC while the display is selected and SD MISO only while
+// BOTH chip selects have been deasserted and the GPIO output driver is off.
+// Every read is synchronous and bounded; this method is called solely by
+// the display-owning task after its previous async DMA write has completed.
+static SHARED_SPI_FAULT:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+impl DisplayTy{
+    pub(crate) fn sd_sector(&mut self,sd_cs:&mut Output<'static>,card:&stackchan_super_core::storage::sdcard::Card,lba:u32,out:&mut[u8;512])->Result<(),stackchan_super_core::storage::sdcard::Error>{
+        use stackchan_super_core::storage::sdcard::Error;
+        use core::sync::atomic::Ordering;
+        if SHARED_SPI_FAULT.load(Ordering::Relaxed){return Err(Error::Io)}
+        let (bus,dc,lcd_cs)=self.0.super_parts_mut();
+        lcd_cs.set_high();sd_cs.set_high();
+        dc.set_output_enable(false);dc.set_input_enable(true);
+        let slow=SpiConfig::default().with_frequency(Rate::from_mhz(10)).with_mode(SpiMode::_0);
+        let fast=SpiConfig::default().with_frequency(Rate::from_mhz(40)).with_mode(SpiMode::_0);
+        let result=if bus.apply_config(&slow).is_ok(){crate::storage::sd::read_sector(bus,sd_cs,card,lba,out)}else{Err(Error::Io)};
+        sd_cs.set_high();
+        // Eight clocks while deselected allow the card to release MISO.
+        // On a failed release never turn GPIO35 back into a driven output.
+        if bus.write(&[0xff]).is_err()||bus.apply_config(&fast).is_err(){
+            SHARED_SPI_FAULT.store(true,Ordering::Relaxed);
+            warn!("[sd] state=bus_fault reason=release_or_restore");
+            return Err(Error::Io)
+        }
+        dc.set_input_enable(false);dc.set_low();dc.set_output_enable(true);lcd_cs.set_low();
+        result
     }
 }
