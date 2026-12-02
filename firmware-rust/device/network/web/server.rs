@@ -4,7 +4,7 @@ use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write as _;
 use log::info;
 use stackchan_super_core::network::web::{self, Route, Reject, MAX_REQUEST};
-use crate::{face,runtime};
+use crate::{face,runtime,api::{self,Command}};
 use stackchan_super_core::Error;
 use super::super::config;
 
@@ -39,8 +39,7 @@ async fn wav(socket:&mut TcpSocket<'_>){
     let _=socket.flush().await;
 }
 async fn camera_frame(socket:&mut TcpSocket<'_>){
-    let ticket=match runtime::camera::request(){Ok(t)=>t,Err(e)=>{action_result(socket,Err(e)).await;return;}};
-    let frame=match ticket.wait().await{Ok(f)=>f,Err(e)=>{action_result(socket,Err(e)).await;return;}};
+    let frame=match api::capture().await{Ok(f)=>f,Err(e)=>{action_result(socket,Err(e)).await;return;}};
     let mut head=heapless::String::<256>::new();
     if write!(head,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",frame.len()).is_err(){return;}
     if socket.write_all(head.as_bytes()).await.is_err(){return;}
@@ -79,46 +78,24 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::AiStatus) => reply(socket,"200 OK",json,
             "{\"provider\":\"offline\",\"generative\":false,\"xiaozhi\":false,\"gemini\":false,\"ollama\":false,\"stt\":false,\"tts\":false}").await,
         Ok(Route::AiText) => {
-            use stackchan_super_core::ai::{local_intent,Intent};
             let prompt=core::str::from_utf8(request).ok().and_then(|r|r.split_once("\r\n\r\n").map(|(_,body)|body));
-            let intent=prompt.ok_or(Error::InvalidInput).and_then(local_intent);
-            let mut dynamic=heapless::String::<256>::new();
-            let (handled,message)=match intent{
-                Ok(Intent::Hello)=>(true,"こんにちは。スタックチャンです。"),
-                Ok(Intent::Time)=>{
-                    if let Some((epoch,offset))=runtime::wall_clock::now(){
-                        let minutes=(epoch as i64/60+i64::from(offset)).rem_euclid(1440);
-                        let _=write!(dynamic,"現在の時刻は{:02}:{:02}です。",minutes/60,minutes%60);
-                        (true,dynamic.as_str())
-                    }else{(true,"時計が未設定です。")}
-                },
-                Ok(Intent::Status)=>{
-                    let s=runtime::status();
-                    let _=write!(dynamic,"タイマー: {:?}、残り{}秒、音量{}。",s.phase,s.remaining,s.volume);
-                    (true,dynamic.as_str())
-                },
-                Ok(Intent::Stop)=>{
-                    runtime::stop_timer();
-                    runtime::local_action(stackchan_super_core::ui::local_apps::Action::StopRinging);
-                    (true,"タイマーと鳴動中のアラームの停止処理を行いました。")
-                },
-                Ok(Intent::Unknown)=>(false,"オフライン定型応答では回答できません。生成AIは未接続です。"),
-                Err(_)=>{reply(socket,"400 Bad Request",json,"{\"error\":\"invalid prompt\"}").await;return;}
+            let answer=match prompt.ok_or(Error::InvalidInput).and_then(api::prompt){
+                Ok(a)=>a,Err(e)=>{action_result(socket,Err(e)).await;return;}
             };
-            // Messages are fixed literals or formatted numbers/enums, never user text.
+            // Current offline replies contain only fixed literals and formatted numbers.
             let mut body=heapless::String::<384>::new();
-            if write!(body,"{{\"provider\":\"offline\",\"generative\":false,\"handled\":{},\"reply\":\"{}\"}}",handled,message).is_ok(){
+            if write!(body,"{{\"provider\":\"offline\",\"generative\":false,\"handled\":{},\"reply\":\"{}\"}}",answer.handled,answer.reply).is_ok(){
                 reply(socket,"200 OK",json,&body).await;
             }else{reply(socket,"500 Internal Server Error",json,"{}").await;}
         }
-        Ok(Route::HeadJog(d))=>action_result(socket,runtime::head::request_jog(d)).await,
-        Ok(Route::AudioBegin(size))=>action_result(socket,runtime::sound::clip_begin(size)).await,
+        Ok(Route::HeadJog(d))=>action_result(socket,api::execute(Command::HeadJog(d))).await,
+        Ok(Route::AudioBegin(size))=>action_result(socket,api::execute(Command::AudioBegin(size))).await,
         Ok(Route::AudioChunk(offset))=>{
-            let result=request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(Error::InvalidInput).and_then(|p|runtime::sound::clip_chunk(offset,&request[p+4..]));
+            let result=request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(Error::InvalidInput).and_then(|p|api::audio_chunk(offset,&request[p+4..]));
             action_result(socket,result).await;
         },
-        Ok(Route::AudioPlay)=>action_result(socket,runtime::sound::clip_play()).await,
-        Ok(Route::AudioStop)=>{runtime::sound::clip_stop();action_result(socket,Ok(())).await;},
+        Ok(Route::AudioPlay)=>action_result(socket,api::execute(Command::AudioPlay)).await,
+        Ok(Route::AudioStop)=>{action_result(socket,api::execute(Command::AudioStop)).await;},
         Ok(Route::AudioStatus)=>{
             let (state,received,expected)=runtime::sound::clip_status();
             let mut body=heapless::String::<128>::new();
@@ -130,7 +107,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let mut body=heapless::String::<1536>::new();
             let _=body.push_str("{\"items\":[");
             let mut first=true;
-            for row in runtime::reminder_rows().into_iter().flatten(){
+            for row in api::reminders().into_iter().flatten(){
                 if !first{let _=body.push(',');}first=false;
                 let kind=if row.kind==Kind::Timer{"timer"}else{"alarm"};
                 if write!(body,"{{\"id\":{},\"kind\":\"{}\",\"remaining\":{},\"hour\":{},\"minute\":{},\"daily\":{},\"ringing\":{}}}",row.id,kind,row.remaining,row.hour,row.minute,row.daily,row.ringing).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return;}
@@ -138,18 +115,20 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let _=body.push_str("],\"capacity\":8,\"persistent\":false}");
             reply(socket,"200 OK",json,&body).await;
         },
-        Ok(Route::ReminderCancel(id))=>action_result(socket,runtime::cancel_reminder(id)).await,
-        Ok(Route::ReminderAlarm(h,m,d))=>action_result(socket,runtime::start_alarm(h,m,d)).await,
+        Ok(Route::AlarmCancelAll)=>action_result(socket,api::execute(Command::AlarmCancelAll)).await,
+        Ok(Route::StopRinging)=>action_result(socket,api::execute(Command::StopRinging)).await,
+        Ok(Route::ReminderCancel(id))=>action_result(socket,api::execute(Command::ReminderCancel(id))).await,
+        Ok(Route::ReminderAlarm(h,m,d))=>action_result(socket,api::execute(Command::AlarmAdd(h,m,d))).await,
         Ok(Route::ReminderSounds)=>{
-            let s=runtime::reminder_sounds();let mut body=heapless::String::<128>::new();
+            let s=api::reminder_sounds();let mut body=heapless::String::<128>::new();
             let _=write!(body,"{{\"timer\":{},\"alarm\":{},\"persistent\":false}}",s.timer as u8,s.alarm as u8);
             reply(socket,"200 OK",json,&body).await;
         },
         Ok(Route::ReminderTone(kind,tone))=>{
-            runtime::set_reminder_sound(kind,tone);action_result(socket,Ok(())).await;
+            action_result(socket,api::execute(Command::ReminderTone(kind,tone))).await;
         },
         Ok(Route::ClockSync(epoch,offset)) => {
-            runtime::wall_clock::sync(epoch,offset);
+            if let Err(e)=api::execute(Command::ClockSync(epoch,offset)){action_result(socket,Err(e)).await;return;}
             reply(socket,"200 OK",json,"{\"synced\":true,\"rtc_persisted\":false}").await;
         }
         Ok(Route::ClockStatus) => {
@@ -163,7 +142,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             // route() already authenticated the request and validated body length.
             let body=core::str::from_utf8(request).ok().and_then(|r|r.split_once("\r\n\r\n").map(|(_,body)|body));
             let result=body.ok_or(stackchan_super_core::storage::StorageError::Invalid)
-                .and_then(|body|crate::storage::request::stage_wifi(body,route==Route::WifiRemove));
+                .and_then(|body|api::stage_wifi(body,route==Route::WifiRemove));
             stage_result(socket,result).await;
         }
         Ok(Route::WifiStageStatus) => {
@@ -177,14 +156,14 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::SettingsSave(wifi))=>{
-            match crate::storage::request::request_commit(wifi){
+            match api::save_settings(wifi){
                 Ok(())=>reply(socket,"202 Accepted",json,"{\"accepted\":true,\"persistent\":false,\"reboot_expected\":true}").await,
                 Err(stackchan_super_core::storage::StorageError::Exhausted)=>reply(socket,"409 Conflict",json,"{\"error\":\"busy or pending Wi-Fi consent required\"}").await,
                 Err(_)=>reply(socket,"503 Service Unavailable",json,"{\"error\":\"settings unavailable\"}").await,
             }
         },
         Ok(Route::WifiCancel) => {
-            match crate::storage::request::cancel(){
+            match api::cancel_settings(){
                 Ok(())=>reply(socket,"200 OK",json,"{\"cancelled\":true,\"persistent\":false}").await,
                 Err(_)=>reply(socket,"409 Conflict",json,"{\"error\":\"busy\"}").await,
             }
@@ -192,7 +171,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Status) => {
             let (requested,applied)=face::expression_status();
             let mut body=heapless::String::<640>::new();
-            let local=runtime::status();
+            let local=api::status();
             let (head_state,head_direction)=runtime::head::status();
             let (ir_state,ir_count)=runtime::ir::status();
             let (mic_state,mic_levels)=runtime::mic::status();
@@ -201,19 +180,18 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
-            face::request_expression(e);
-            reply(socket,"202 Accepted",json,"{\"accepted\":true}").await;
+            action_result(socket,api::execute(Command::Expression(e))).await;
         }
-        Ok(Route::StartTimer(seconds))=>action_result(socket,runtime::start_timer(seconds)).await,
-        Ok(Route::StopTimer)=>{runtime::stop_timer();action_result(socket,Ok(())).await;},
-        Ok(Route::Volume(v))=>action_result(socket,runtime::set_volume(v)).await,
-        Ok(Route::TestSound)=>action_result(socket,runtime::request_sound()).await,
-        Ok(Route::Head(d))=>action_result(socket,runtime::head::request(d)).await,
-        Ok(Route::IrLearn)=>action_result(socket,runtime::ir::learn()).await,
-        Ok(Route::IrSend)=>action_result(socket,runtime::ir::send()).await,
-        Ok(Route::IrClear)=>action_result(socket,runtime::ir::clear()).await,
-        Ok(Route::MicRecord)=>action_result(socket,runtime::mic::request()).await,
-        Ok(Route::MicClear)=>action_result(socket,runtime::mic::clear()).await,
+        Ok(Route::StartTimer(seconds))=>action_result(socket,api::execute(Command::TimerStart(seconds))).await,
+        Ok(Route::StopTimer)=>{action_result(socket,api::execute(Command::TimerStop)).await;},
+        Ok(Route::Volume(v))=>action_result(socket,api::execute(Command::Volume(v))).await,
+        Ok(Route::TestSound)=>action_result(socket,api::execute(Command::TestSound)).await,
+        Ok(Route::Head(d))=>action_result(socket,api::execute(Command::Head(d))).await,
+        Ok(Route::IrLearn)=>action_result(socket,api::execute(Command::IrLearn)).await,
+        Ok(Route::IrSend)=>action_result(socket,api::execute(Command::IrSend)).await,
+        Ok(Route::IrClear)=>action_result(socket,api::execute(Command::IrClear)).await,
+        Ok(Route::MicRecord)=>action_result(socket,api::execute(Command::MicRecord)).await,
+        Ok(Route::MicClear)=>action_result(socket,api::execute(Command::MicClear)).await,
         Ok(Route::MicWav)=>wav(socket).await,
         Ok(Route::CameraFrame)=>camera_frame(socket).await,
         Ok(Route::CameraStatus)=>{let mut body=heapless::String::<128>::new();let _=write!(body,"{{\"available\":{},\"busy\":{},\"width\":128,\"height\":96}}",runtime::camera::available(),runtime::camera::busy());reply(socket,"200 OK",json,&body).await;},
