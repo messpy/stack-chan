@@ -29,6 +29,7 @@ pub async fn input(mut touch:TouchTy){
                     }
                     let TouchEnd::Tap(x,y)=event else{continue;};
                     if qr{face::qr_tap(x,y);}
+                    else if screen==Some(Screen::Face)&&!face::bar_visible(){face::reveal_bar();}
                     else if let Some(screen)=screen{
                         match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){
                             Some(MenuAction::Navigate(next))=>{if next==Screen::ClockSetup{super::open_clock();}if next==Screen::Reservations{super::open_reservations();}face::navigate(next);},
