@@ -40,6 +40,24 @@ class FlashPlanTests(unittest.TestCase):
         data[0x8000:0x8000+len(table)]=table
         app=flash.select_app(data,797056)
         self.assertEqual((app["offset"],app["size"]),(0x10000,0xf90000))
+    def test_settings_partition_plan_preserves_legacy_and_rejects_nonempty_gap(self):
+        from backup_check import LEGACY_CORES3, SETTINGS_ENTRY, partition_table
+        data=bytearray(b"\xff"*flash.CAPACITY)
+        data[0]=data[0x10000]=0xe9
+        rows=b"".join(struct.pack("<HBBII16sI",0x50aa,k,s,o,n,name.encode(),f)
+                      for name,k,s,o,n,f in LEGACY_CORES3)
+        data[0x8000:0x8000+len(rows)]=rows
+        table=flash.settings_table(data)
+        self.assertEqual(table[:len(rows)],rows)
+        self.assertEqual(partition_table(table,len(data))[-1]["offset"],SETTINGS_ENTRY[3])
+        data[0xff0000]=0
+        with self.assertRaisesRegex(ValueError,"not erased"):
+            flash.settings_table(data)
+        data[0xff0000]=0xff
+        data[0x8000:0x9000]=table
+        self.assertIsNone(flash.settings_table(data))
+        self.assertEqual(flash.select_app(data,797056)["offset"],0x10000)
+
     def test_active_ota_refused(self):
         with self.assertRaisesRegex(ValueError, "nonempty OTA"):
             flash.select_app(fixture(True, True), 12345)
