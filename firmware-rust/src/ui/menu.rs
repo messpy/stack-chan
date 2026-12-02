@@ -2,8 +2,8 @@
 //! chat-status-bar.ts, drawer.ts, mini-app-launcher.ts, theme.ts.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
-pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4,FaceChoice=5,EmotionChoice=6,Alarm=7,Reservations=8,Settings=9,Volume=10,Ir=11,Head=12,ClockSetup=13,Ringing=14}
-impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,5=>Self::FaceChoice,6=>Self::EmotionChoice,7=>Self::Alarm,8=>Self::Reservations,9=>Self::Settings,10=>Self::Volume,11=>Self::Ir,12=>Self::Head,13=>Self::ClockSetup,14=>Self::Ringing,_=>Self::Face}}}
+pub enum Screen{Face=0,Drawer=1,Launcher=2,Wifi=3,Timer=4,FaceChoice=5,EmotionChoice=6,Alarm=7,Reservations=8,Settings=9,Volume=10,Ir=11,Head=12,ClockSetup=13,Ringing=14,Appearance=15}
+impl Screen{pub fn from_u8(v:u8)->Self{match v{1=>Self::Drawer,2=>Self::Launcher,3=>Self::Wifi,4=>Self::Timer,5=>Self::FaceChoice,6=>Self::EmotionChoice,7=>Self::Alarm,8=>Self::Reservations,9=>Self::Settings,10=>Self::Volume,11=>Self::Ir,12=>Self::Head,13=>Self::ClockSetup,14=>Self::Ringing,15=>Self::Appearance,_=>Self::Face}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum MenuAction{Navigate(Screen),Wifi,Qr,Timer,Sound,Expression(crate::face::Emotion),Local(super::local_apps::Action)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -33,7 +33,7 @@ pub fn hit_scrolled(screen:Screen,x:u16,y:u16,scroll:u16)->Option<MenuAction>{
         Drawer|FaceChoice|EmotionChoice=>if x<DRAWER_X||y<DRAWER_TOP{Some(Navigate(Face))}else{super::drawer::hit(screen,y-DRAWER_TOP+scroll)},
         Launcher=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{APPS.get(usize::from((y-BAR-8+scroll.min(max_scroll(screen)))/ROW)).and_then(|(_,s)|s.map(Navigate))}else{None},
         Wifi=>if y<BAR&&x<BAR{Some(Navigate(Face))}else if y>=BAR+8{match (y-BAR-8)/ROW{0=>Some(MenuAction::Wifi),1=>Some(Qr),_=>None}}else{None},
-        Timer|Alarm|Reservations|Settings|Volume|Ir|Head|ClockSetup|Ringing=>super::local_apps::hit(screen,x,y),
+        Timer|Alarm|Reservations|Settings|Volume|Ir|Head|ClockSetup|Ringing|Appearance=>super::local_apps::hit(screen,x,y),
     }
 }
 // Only a stationary completed touch activates an action, as in ActionButton.
@@ -86,7 +86,7 @@ pub fn pixel_view(screen:Screen,x:u16,y:u16,wifi:WifiState,status:Status,scroll:
         Drawer|FaceChoice|EmotionChoice=>None,
         Launcher=>APPS.get(usize::from(row)).map(|(label,s)|(*label,match s{Some(Wifi)=>Icon::Wifi,Some(Timer|Alarm)=>Icon::Clock,_=>Icon::Apps})),
         Wifi=>match row{0=>Some((wifi_label(wifi),Icon::Wifi)),1=>Some((if wifi==WifiState::Ap{"QRコード"}else{"APのみ"},Icon::Apps)),_=>None},
-        Timer|Alarm|Reservations|Settings|Volume|Ir|Head|ClockSetup|Ringing=>None,
+        Timer|Alarm|Reservations|Settings|Volume|Ir|Head|ClockSetup|Ringing|Appearance=>None,
         Face=>None,
     };
     let color=if let Some((label,icon))=entry{
