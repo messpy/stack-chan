@@ -6,7 +6,7 @@ use esp_radio::wifi::{self, Interface, WifiController, ap::AccessPointConfig};
 use log::{info,warn};
 use super::{config,dhcp};
 
-pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) {
+pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) {
     let cfg = wifi::Config::AccessPoint(
         AccessPointConfig::default().with_ssid(config::SSID)
             .with_password(config::PASSWORD.into())
@@ -35,5 +35,5 @@ pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:
     };
     embassy_futures::select::select3(task.run(),services,stop).await;
     info!("[wifi] mode=ap state=services_stopped");
-    // Controller drops only after scoped socket futures have been dropped.
+    // Controller remains owned by the network manager.
 }
