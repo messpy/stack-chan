@@ -16,6 +16,12 @@ fn ready()->Result<(),Error>{
     if storage::request::commit_requested(){Err(Error::Busy)}else{Ok(())}
 }
 pub fn execute(cmd:Command)->Result<(),Error>{
+    use stackchan_super_core::system::events::{Kind,Outcome};
+    let kind=match cmd{Command::Appearance(_)|Command::Wake=>Kind::Appearance,Command::ApStart|Command::ApStop|Command::ToggleAp=>Kind::Ap,_=>Kind::Command};
+    let result=execute_inner(cmd);
+    event(kind,if result.is_ok(){Outcome::Accepted}else{Outcome::Failed},None);result
+}
+fn execute_inner(cmd:Command)->Result<(),Error>{
     ready()?;
     match cmd{
         Command::Expression(e)=>{face::request_expression(e);Ok(())},
@@ -108,3 +114,11 @@ pub fn job_answer(id:u32)->Result<Answer,Error>{runtime::jobs::answer(id)}
 pub fn job_frame(id:u32)->Result<alloc::vec::Vec<u8>,Error>{runtime::jobs::take_frame(id)}
 pub fn cancel_job(id:u32)->Result<(),Error>{ready()?;runtime::jobs::cancel(id)}
 pub fn release_job(id:u32)->Result<(),Error>{runtime::jobs::release(id)}
+
+use stackchan_super_core::system::events::{self,Kind as EventKind,Outcome as EventOutcome};
+static EVENTS:critical_section::Mutex<core::cell::RefCell<events::Ring>>=critical_section::Mutex::new(core::cell::RefCell::new(events::Ring::new()));
+pub fn event(kind:EventKind,outcome:EventOutcome,job_id:Option<u32>){
+    let now=embassy_time::Instant::now().as_millis();
+    critical_section::with(|cs|EVENTS.borrow(cs).borrow_mut().push(now,kind,outcome,job_id));
+}
+pub fn events_after(seq:u32)->[Option<events::Event>;events::CAPACITY]{critical_section::with(|cs|EVENTS.borrow(cs).borrow().after(seq))}
