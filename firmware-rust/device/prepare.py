@@ -86,6 +86,8 @@ def main():
     # The reference BSP enables torque during probe. Our opted-in profile only
     # probes at boot; a deliberate command sets the goal and requests torque.
     bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
+    # One-shot DMA for up to one second of stereo PCM (96,000 bytes).
+    bsp_text = replace_once(bsp_text, "esp_hal::dma_descriptors!(0, 32768)", "esp_hal::dma_descriptors!(0, 96000)")
     bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::{initialize, telemetry, CameraSensor};\n')
     shutil.copy2(root / "device/board/gc0308_regs.rs", board / "src/board/gc0308_regs.rs")
