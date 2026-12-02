@@ -40,6 +40,18 @@ jobs:
           else
             bash firmware-rust/device/build-cores3.sh --wifi-fixture '${{ matrix.wifi }}'
           fi
+      - name: Validate Rust app binary conversion (no hardware)
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/flash-tools"
+          "$RUNNER_TEMP/flash-tools/bin/python" -m pip install 'esptool==5.1.0'
+          for elf in firmware-rust/device/runs/*/stackchan-super-rust-cores3.elf; do
+            test -s "$elf" || exit 1
+            py="$RUNNER_TEMP/flash-tools/bin/python"
+            "$py" -m esptool --chip esp32s3 elf2image --output "${elf%.elf}.bin" "$elf" || exit 1
+            "$py" -m esptool --chip esp32s3 image-info "${elf%.elf}.bin" || exit 1
+            test -s "${elf%.elf}.bin" || exit 1
+          done
       - name: Preserve build evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -51,4 +63,5 @@ jobs:
             firmware-rust/device/runs/*/Cargo.lock
             firmware-rust/device/runs/*/SHA256SUMS
             firmware-rust/device/runs/*/stackchan-super-rust-cores3.elf
+            firmware-rust/device/runs/*/stackchan-super-rust-cores3.bin
           if-no-files-found: warn
