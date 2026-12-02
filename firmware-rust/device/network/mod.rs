@@ -29,8 +29,7 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
     };
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
     // A fresh stack per session; Interface is Copy in esp-radio 0.18.
-    // Until separate AP credentials exist, never enter AP from a STA build.
-    let current = mode;
+    let mut current = mode;
     loop {
         let mut resources=StackResources::<3>::new();
         let session_ended = match current {
@@ -42,19 +41,16 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
             warn!("[wifi] state=blocked reason=session_failed");
             break;
         }
-        match current {
-            Mode::Station => {
-                // Fail closed until AP credentials are independent of router credentials.
-                warn!("[wifi] state=blocked reason=ap_credentials_not_configured");
+        current = match current {
+            Mode::Station if validate(Mode::AccessPoint, config::AP_SSID, config::AP_PASSWORD).is_ok()
+                && !config::WEB_TOKEN.is_empty() => Mode::AccessPoint,
+            Mode::AccessPoint if mode == Mode::Station => Mode::Station,
+            _ => {
+                info!("[wifi] state=offline reason=no_next_profile");
                 break;
             }
-            Mode::AccessPoint => {
-                // AP-only builds have no independent STA profile yet.
-                info!("[wifi] state=offline reason=ap_session_ended");
-                break;
-            }
-            Mode::Off => break,
-        }
+        };
+        info!("[wifi] state=switching target={:?}", current);
     }
     // Drop deinitializes Wi-Fi; no persistent writes are permitted here.
     drop(controller);
