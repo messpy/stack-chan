@@ -95,6 +95,15 @@ def compare_app_write(before, after, app, image):
             "bytes outside written app sectors changed")
 
 
+def find_boot_port(ports, mac):
+    """Require the independently known ESP USB serial; never select by tty number."""
+    matches = [p.device for p in ports
+               if p.vid == 0x303a and p.pid == 0x1001
+               and (p.serial_number or "").lower() == mac.lower()]
+    require(len(matches) == 1, "expected one matching ESP USB serial device")
+    return matches[0]
+
+
 class Session:
     def __init__(self, args):
         self.args = args
@@ -106,16 +115,18 @@ class Session:
         require(os.environ.get("GITHUB_ACTIONS") != "true", "hardware operations forbidden in CI")
         require(MAC_RE.fullmatch(args.mac.lower()), "independently known chip MAC required")
         self.mac = args.mac.lower()
-        require(Path(args.port).is_char_device(), "serial device unavailable")
+        if args.mode != "boot":
+            require(Path(args.port).is_char_device(), "serial device unavailable")
         for command in ("udevadm", "fuser"):
             require(shutil.which(command), "missing " + command)
         import esptool
         require(esptool.__version__.split(".")[0] == "5", "esptool v5 required")
-        if args.mode == "write":
+        if args.mode in ("write", "boot"):
             import serial
             require(hasattr(serial, "Serial"), "pyserial required before writing")
-        self.usb = self.usb_path()
-        require("usb" in self.usb.lower(), "USB serial device required")
+        if args.mode != "boot":
+            self.usb = self.usb_path()
+            require("usb" in self.usb.lower(), "USB serial device required")
         parent = Path.home() / "Stackchan_Projects/rust-backups"
         parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.run = Path(tempfile.mkdtemp(prefix="rust-flash-", dir=parent))
@@ -245,10 +256,13 @@ class Session:
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
         return (self.run / "after.bin").read_bytes()
 
-    def boot(self):
+    def boot(self, reset=True):
         self.step = "boot_log"
         import serial
-        print("[ACTION] Open serial monitor; press physical RST once when prompted.", flush=True)
+        from serial.tools import list_ports
+        print("[ACTION] Capture USB serial; no flash write.", flush=True)
+        connections = 0
+        disconnects = 0
         path = self.run / "boot.log"
         self.last_log = path
         deadline = time.monotonic() + self.args.seconds
@@ -259,10 +273,13 @@ class Session:
                 while time.monotonic() < deadline:
                     try:
                         if link is None:
-                            self.check_usb()
-                            link = serial.Serial(self.args.port, 115200, timeout=0.25,
-                                                 exclusive=True)
-                            if not prompted:
+                            port = find_boot_port(list_ports.comports(), self.mac)
+                            require(subprocess.run(["fuser", "-s", port]).returncode == 1,
+                                    "serial busy or fuser failed")
+                            link = serial.Serial(port, 115200, timeout=0.25, exclusive=True)
+                            connections += 1
+                            print("[INFO] USB serial connected", flush=True)
+                            if reset and not prompted:
                                 print("[ACTION] Press RST now; do not hold BOOT.", flush=True)
                                 prompted = True
                         chunk = link.read(4096)
@@ -271,13 +288,23 @@ class Session:
                             f.flush()
                     except (OSError, ValueError, serial.SerialException, subprocess.CalledProcessError):
                         if link is not None:
-                            link.close()
+                            disconnects += 1
+                            try:
+                                link.close()
+                            except OSError:
+                                pass
                             link = None
+                            f.write(b"\n")
+                            f.flush()
                         time.sleep(0.5)
             finally:
                 if link is not None:
                     link.close()
+        print(f"[INFO] USB connections={connections} disconnects={disconnects}", flush=True)
         evidence = path.read_text(errors="replace")
+        if not evidence.strip():
+            self.step = "boot_transport"
+            raise ValueError("no serial evidence; firmware boot state unknown")
         try:
             validate_boot(evidence)
         except ValueError as error:
@@ -287,10 +314,14 @@ class Session:
                 raise error
             print(f"[INFO] PASS STEP=FACE_LIVENESS uptime_ms={uptime} updated_frames={frames}", flush=True)
             print("[WARN] STEP=BOOT_LOG startup stages not captured; boot sequence and physical tests remain unverified", flush=True)
-            return
+            self.step = "boot_incomplete"
+            raise ValueError("face alive; ordered startup not verified")
         print("[INFO] PASS STEP=BOOT_LOG; visual and functional hardware tests remain")
 
     def execute(self):
+        if self.args.mode == "boot":
+            self.boot(reset=False)
+            return
         if self.args.mode == "restore":
             self.step = "restore_source"
             source = self.args.backup.resolve()
@@ -350,7 +381,7 @@ class Session:
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode", choices=("check", "write", "restore"))
+    p.add_argument("mode", choices=("check", "write", "restore", "boot"))
     p.add_argument("--port", default="/dev/ttyACM0")
     p.add_argument("--mac", required=True, help="independently known chip MAC")
     p.add_argument("--wifi-config", type=Path)
@@ -363,7 +394,9 @@ def main():
     session = None
     try:
         require(not args.provision_settings or args.mode!="restore","provisioning is not restore")
-        require(args.yes, "--yes required: even check resets the device")
+        require(args.yes or args.mode == "boot", "--yes required: even check resets the device")
+        require(args.mode != "boot" or not (args.wifi_config or args.resume_run or args.provision_settings),
+                "boot capture does not build or provision")
         require(90 <= args.seconds <= 600, "boot capture must be 90..600 seconds")
         require((args.mode == "restore") == bool(args.backup), "--backup required only for restore")
         require(args.mode != "restore" or not args.wifi_config, "no build config for restore")
