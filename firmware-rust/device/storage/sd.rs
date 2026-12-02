@@ -4,6 +4,64 @@ use embedded_hal::{spi::SpiBus,digital::OutputPin,delay::DelayNs};
 use esp_hal::{delay::Delay,gpio::Output};
 use stackchan_super_core::{storage::{sdcard::{self,Card,Spi},fat32::{Blocks,File,Volume,Reader}},apps::reminder::sd_alarm::{Config,MAX_SECONDS},audio::wav};
 use crate::{board::DisplayTy,runtime::sd_alarm};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use critical_section::Mutex;
+use stackchan_super_core::apps::reminder::sd_alarm::{Name,Setting};
+const MAX_MEDIA:usize=48;
+const DIRS:[&str;3]=["/","/stackchan","/music"];
+#[derive(Clone,Copy,Debug)]
+pub struct Media{pub dir:u8,pub name:Name,pub file:File,pub seconds:u32}
+impl Media{
+    pub fn path(&self)->heapless::String<240>{
+        let mut path=heapless::String::new();let _=path.push_str(DIRS[self.dir as usize]);
+        if self.dir!=0{let _=path.push('/');}let _=path.push_str(self.name.as_str());path
+    }
+}
+struct Catalog{items:Vec<Media>,partial:bool}
+static CATALOG:Mutex<RefCell<Catalog>>=Mutex::new(RefCell::new(Catalog{items:Vec::new(),partial:true}));
+pub fn catalog_status()->(usize,bool){critical_section::with(|cs|{let c=CATALOG.borrow(cs).borrow();(c.items.len(),c.partial)})}
+pub fn media(index:usize)->Option<Media>{critical_section::with(|cs|CATALOG.borrow(cs).borrow().items.get(index).copied())}
+pub fn find_media(path:&str)->Option<Media>{critical_section::with(|cs|CATALOG.borrow(cs).borrow().items.iter().copied().find(|m|m.path().as_str()==path))}
+fn validate_media(volume:Volume,io:&mut impl Blocks,file:File)->Result<u32,sdcard::Error>{
+    let mut buf=[0;512];let n=volume.reader(file)?.read(io,&mut buf)?;
+    if n<44{return Err(sdcard::Error::Unsupported)}
+    let bytes=wav::stream_bytes(&buf[..44],file.size).map_err(|_|sdcard::Error::Unsupported)?;
+    if bytes>MAX_SECONDS*48_000{return Err(sdcard::Error::Unsupported)}
+    Ok(bytes.div_ceil(48_000))
+}
+/// Boot only, before I2S begins: cap directory and header accesses, no FAT writes.
+struct Budget<'a,B>{io:&'a mut B,left:u16,end:u64}
+impl<B:Blocks> Blocks for Budget<'_,B>{
+    fn read(&mut self,lba:u32,out:&mut[u8;512])->Result<(),sdcard::Error>{
+        if self.left==0||embassy_time::Instant::now().as_millis()>=self.end{return Err(sdcard::Error::Timeout)}
+        self.left-=1;self.io.read(lba,out)
+    }
+}
+fn scan_catalog(volume:Volume,io:&mut impl Blocks){
+    let mut items=Vec::new();let mut partial=false;
+    if items.try_reserve_exact(MAX_MEDIA).is_err(){return}
+    let mut budget=Budget{io,left:512,end:embassy_time::Instant::now().as_millis().saturating_add(2500)};
+    for (dir,path) in DIRS.iter().enumerate(){
+        let result=volume.visit_wavs(&mut budget,path,|name,file|{
+            if items.len()>=MAX_MEDIA{return false}
+            if let Ok(name)=Name::new(name){items.push(Media{dir:dir as u8,name,file,seconds:0});}
+            true
+        });
+        // Missing optional root folders are normal. I/O and budget failures
+        // are marked partial, never presented as an exhaustive inventory.
+        if !matches!(result,Ok(true)|Err(sdcard::Error::Address)){partial=true;}
+        if items.len()>=MAX_MEDIA{partial=true;break}
+    }
+    items.retain_mut(|m|match validate_media(volume,&mut budget,m.file){
+        Ok(seconds)=>{m.seconds=seconds;true},
+        Err(sdcard::Error::Unsupported)=>false,
+        Err(_)=>{partial=true;false}
+    });
+    let count=items.len();
+    let old=critical_section::with(|cs|core::mem::replace(&mut *CATALOG.borrow(cs).borrow_mut(),Catalog{items,partial}));
+    drop(old);log::info!("[sd] wav_catalog={} partial={}",count,partial);
+}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 #[repr(u8)]
 pub enum State{NotProbed=0,Unavailable=1,BlockReadable=2,Fat32=3}
@@ -52,50 +110,66 @@ struct DeviceBlocks<'a>{display:&'a mut DisplayTy,cs:&'a mut Output<'static>,car
 impl Blocks for DeviceBlocks<'_>{
     fn read(&mut self,lba:u32,out:&mut[u8;512])->Result<(),sdcard::Error>{self.display.sd_sector(self.cs,self.card,lba,out)}
 }
-pub struct Service{cs:&'static mut Output<'static>,card:Option<Card>,volume:Option<Volume>,file:Option<File>,reader:Option<Reader>,generation:u32,first:bool,eof:bool}
+pub struct Service{cs:&'static mut Output<'static>,card:Option<Card>,volume:Option<Volume>,file:Option<File>,active_file:Option<File>,reader:Option<Reader>,generation:u32,first:bool,eof:bool}
 impl Service{
     /// Discover and validate before runtime tasks start. The configured alarm
     /// is usable without Wi-Fi and without a new flash partition.
     pub fn discover(display:&mut DisplayTy,cs:&'static mut Output<'static>,card:Option<Card>)->Self{
-        let mut service=Self{cs,card,volume:None,file:None,reader:None,generation:0,first:true,eof:false};
+        let mut service=Self{cs,card,volume:None,file:None,active_file:None,reader:None,generation:0,first:true,eof:false};
         if let Some(card)=service.card.as_ref(){
             let mut io=DeviceBlocks{display,cs:&mut *service.cs,card};
-            let loaded=(||{
-                let volume=Volume::mount(&mut io)?;
-                let manifest=volume.open(&mut io,"/SCALARM.TXT")?;
-                if !(1..=512).contains(&manifest.size){return Err(sdcard::Error::Unsupported)}
-                let mut buf=[0;512];let n=volume.reader(manifest)?.read(&mut io,&mut buf)?;
-                if n!=manifest.size as usize{return Err(sdcard::Error::Address)}
-                let config=Config::parse(&buf[..n]).map_err(|_|sdcard::Error::Unsupported)?;
-                let media=(||{
-                    let file=volume.open(&mut io,config.path())?;
-                    let n=volume.reader(file)?.read(&mut io,&mut buf)?;
-                    if n<44{return Err(sdcard::Error::Unsupported)}
-                    let bytes=wav::stream_bytes(&buf[..44],file.size).map_err(|_|sdcard::Error::Unsupported)?;
-                    if bytes>MAX_SECONDS*48_000{return Err(sdcard::Error::Unsupported)}
-                    Ok::<_,sdcard::Error>((file,bytes.div_ceil(48_000)))
-                })();
-                Ok::<_,sdcard::Error>((volume,config,media.ok()))
-            })();
-            if let Ok((volume,config,media))=loaded{
-                let seconds=media.map(|(_,n)|n);
-                service.volume=Some(volume);service.file=media.map(|(f,_)|f);
-                sd_alarm::configure(config,seconds);
-                log::info!("[sd-alarm] state=configured media_valid={} seconds={}",seconds.is_some(),seconds.unwrap_or(0));
-            }else{log::info!("[sd-alarm] state=not_configured reason=manifest_missing_or_invalid");}
+            match Volume::mount(&mut io){
+                Ok(volume)=>{service.volume=Some(volume);scan_catalog(volume,&mut io);}
+                Err(_)=>log::warn!("[sd] state=mount_failed"),
+            }
         }
         service
+    }
+    /// Restore only the explicitly saved setting, or the optional old manifest.
+    /// Called before tasks start. Invalid/missing media keeps a configured
+    /// reservation and enables the built-in fallback at its due time.
+    pub fn restore(&mut self,display:&mut DisplayTy,setting:Setting){
+        let mut config=match setting{Setting::Configured(c)=>Some(c),_=>None};
+        let mut source="flash";
+        if setting==Setting::Disabled{sd_alarm::set_disabled();return}
+        if setting==Setting::Manifest{
+            source="sd_manifest";
+            if let (Some(card),Some(volume))=(self.card.as_ref(),self.volume){
+                let mut io=DeviceBlocks{display,cs:&mut *self.cs,card};
+                let mut budget=Budget{io:&mut io,left:128,end:embassy_time::Instant::now().as_millis().saturating_add(1000)};
+                config=(||{
+                    let file=volume.open(&mut budget,"/SCALARM.TXT").ok()?;
+                    if !(1..=512).contains(&file.size){return None}
+                    let mut buf=[0;512];let n=volume.reader(file).ok()?.read(&mut budget,&mut buf).ok()?;
+                    if n!=file.size as usize{return None}
+                    Config::parse(&buf[..n]).ok()
+                })();
+            }
+        }
+        if let Some(config)=config{
+            // Re-open by exact path, never trust a file identifier from a
+            // previous boot/card. The catalogue is only a selection aid.
+            let found=if let (Some(card),Some(volume))=(self.card.as_ref(),self.volume){
+                let mut io=DeviceBlocks{display,cs:&mut *self.cs,card};
+                let mut budget=Budget{io:&mut io,left:128,end:embassy_time::Instant::now().as_millis().saturating_add(1000)};
+                volume.open(&mut budget,config.path()).ok().and_then(|file|validate_media(volume,&mut budget,file).ok().map(|seconds|(file,seconds)))
+            }else{None};
+            self.file=found.map(|(file,_)|file);
+            sd_alarm::configure(config,found.map(|(_,seconds)|seconds),source);
+            log::info!("[sd-alarm] state=configured source={} media_valid={}",source,found.is_some());
+        }else{log::info!("[sd-alarm] state=not_configured");}
     }
     /// Single owner, no await or lock across SPI. Refill one sector per call
     /// so the cooperative executor can service DMA and touch between calls.
     pub fn pump(&mut self,display:&mut DisplayTy){
-        let Some(generation)=sd_alarm::need_data()else{return};
+        let Some((generation,preview))=sd_alarm::need_data()else{return};
         if generation!=self.generation{
             self.generation=generation;self.first=true;self.eof=false;
-            self.reader=self.volume.zip(self.file).and_then(|(v,f)|v.reader(f).ok());
+            self.active_file=if let Some(index)=preview{media(index).map(|m|m.file)}else{self.file};
+            self.reader=self.volume.zip(self.active_file).and_then(|(v,f)|v.reader(f).ok());
         }
         if self.eof{return}
-        let (Some(card),Some(reader),Some(file))=(self.card.as_ref(),self.reader.as_mut(),self.file)else{sd_alarm::media_failed(generation);return};
+        let (Some(card),Some(reader),Some(file))=(self.card.as_ref(),self.reader.as_mut(),self.active_file)else{sd_alarm::media_failed(generation);return};
         let mut io=DeviceBlocks{display,cs:&mut *self.cs,card};let mut buf=[0;512];
         let result=reader.read(&mut io,&mut buf);
         let Ok(n)=result else{sd_alarm::media_failed(generation);self.eof=true;return};

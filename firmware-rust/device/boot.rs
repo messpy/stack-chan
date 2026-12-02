@@ -8,8 +8,9 @@ static HEAD_EXECUTOR:StaticCell<esp_rtos::embassy::Executor>=StaticCell::new();
 static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 pub fn start() -> ! {
-    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera,sd) = board::initialize();
+    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera,mut sd) = board::initialize();
     let (store, settings) = crate::storage::restore(flash);
+    sd.restore(display,settings.sd_alarm);
     runtime::init(speaker.is_some(),touch.is_some());
     runtime::restore_volume(settings.volume);
     runtime::restore_sounds(settings.sounds);

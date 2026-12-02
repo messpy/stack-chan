@@ -41,6 +41,28 @@ pub fn request_commit(allow_wifi:bool)->Result<(),StorageError>{
         m.pending=Some(s);m.commit=true;m.ready_at=embassy_time::Instant::now().as_millis().saturating_add(800);m.status=Status::Saving;Ok(())
     })
 }
+/// Atomic settings-only change; no SD writes or Wi-Fi changes. Explicit
+/// commit request (radio shutdown + readback + reboot), not an armed alarm yet.
+pub fn save_sd_alarm(setting:stackchan_super_core::apps::reminder::sd_alarm::Setting)->Result<(),StorageError>{
+    if !crate::runtime::save_safe(){return Err(StorageError::Exhausted)}
+    use stackchan_super_core::apps::reminder::sd_alarm::{Setting,Schedule};
+    if let Setting::Configured(c)=setting{
+        if !crate::runtime::status().speaker||crate::storage::sd::find_media(c.path()).is_none(){return Err(StorageError::Invalid)}
+        let (epoch,_)=crate::runtime::wall_clock::now().ok_or(StorageError::Invalid)?;
+        if crate::runtime::wall_clock::rtc_state()!=2{return Err(StorageError::Unavailable)}
+        let now=(epoch as i64)*1000;
+        let due=match c.schedule{Schedule::Once(d)=>d,Schedule::Daily(h,m)=>stackchan_super_core::system::clock::next_daily_due(now,h,m).map_err(|_|StorageError::Invalid)?};
+        if due-now<60_000{return Err(StorageError::Invalid)}
+    }
+    let (volume,sounds,alarms)=crate::runtime::settings_snapshot();
+    critical_section::with(|cs|{
+        let mut m=MAILBOX.borrow(cs).borrow_mut();
+        if m.commit||m.pending.is_some()||m.status==Status::Saving{return Err(StorageError::Exhausted)}
+        let mut s=m.current.ok_or(StorageError::Unavailable)?;
+        s.volume=volume;s.sounds=sounds;s.alarms=alarms;s.appearance=crate::face::appearance();s.sd_alarm=setting;s.encode()?;
+        m.pending=Some(s);m.commit=true;m.ready_at=embassy_time::Instant::now().as_millis().saturating_add(800);m.status=Status::Saving;Ok(())
+    })
+}
 /// Discard a staged change without modifying the current settings or flash.
 pub fn cancel()->Result<(),StorageError>{
     critical_section::with(|cs|{
