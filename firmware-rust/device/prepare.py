@@ -93,6 +93,7 @@ def main():
     shutil.copy2(root / "device/board/gc0308_regs.rs", board / "src/board/gc0308_regs.rs")
     shutil.copy2(root / "device/main.rs", main_rs)
     shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
+    shutil.copy2(root / "device/api.rs", board / "src/api.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")
     shutil.copytree(root / "device/network", board / "src/network")
     shutil.copytree(root / "device/runtime", board / "src/runtime")
