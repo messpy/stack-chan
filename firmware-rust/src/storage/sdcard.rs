@@ -113,3 +113,36 @@ mod tests {
         assert_eq!(Card{addressing:Addressing::Byte}.argument(u32::MAX),Err(Error::Address));
     }
 }
+
+fn le16(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
+fn le32(b:&[u8],i:usize)->u32{u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])}
+/// Conservative FAT32 boot-sector recognition, not a filesystem mount.
+pub fn fat32_boot_sector(b:&[u8;512])->bool{
+    if b[510..]!=[0x55,0xaa]||!matches!(b[0],0xeb|0xe9)||le16(b,11)!=512{return false;}
+    let cluster=u32::from(b[13]);let reserved=u32::from(le16(b,14));let fats=u32::from(b[16]);let total=le32(b,32);let fat=le32(b,36);
+    if cluster==0||cluster>128||!cluster.is_power_of_two()||reserved==0||!(1..=2).contains(&fats)||le16(b,17)!=0||le16(b,19)!=0||le16(b,22)!=0||fat==0{return false;}
+    let Some(overhead)=fat.checked_mul(fats).and_then(|n|n.checked_add(reserved))else{return false;};
+    let Some(data)=total.checked_sub(overhead)else{return false;};
+    let count=data/cluster;let root=le32(b,44);
+    (65_525..0x0fff_fff5).contains(&count)&&root>=2&&root<count+2&&u64::from(fat)*128>=u64::from(count)+2
+}
+/// Find only the first conventional FAT32 MBR entry. No GPT or arbitrary probing.
+pub fn fat32_partition(b:&[u8;512])->Option<u32>{
+    if b[510..]!=[0x55,0xaa]{return None;}
+    for p in b[446..510].chunks_exact(16){
+        if matches!(p[0],0|0x80)&&matches!(p[4],0x0b|0x0c){
+            let start=le32(p,8);let len=le32(p,12);
+            if start>0&&len>0&&start.checked_add(len).is_some(){return Some(start);}
+        }
+    }None
+}
+#[cfg(test)]mod fat_tests{
+    use super::*;
+    #[test]fn recognizes_only_bounded_geometry(){
+        let mut b=[0;512];b[0]=0xeb;b[510..].copy_from_slice(&[0x55,0xaa]);
+        b[11..13].copy_from_slice(&512u16.to_le_bytes());b[13]=8;b[14..16].copy_from_slice(&32u16.to_le_bytes());b[16]=2;
+        b[32..36].copy_from_slice(&1_000_000u32.to_le_bytes());b[36..40].copy_from_slice(&1024u32.to_le_bytes());b[44..48].copy_from_slice(&2u32.to_le_bytes());
+        assert!(fat32_boot_sector(&b));b[13]=3;assert!(!fat32_boot_sector(&b));
+        let mut m=[0;512];m[510..].copy_from_slice(&[0x55,0xaa]);m[450]=0x0c;m[454..458].copy_from_slice(&2048u32.to_le_bytes());m[458..462].copy_from_slice(&1_000_000u32.to_le_bytes());assert_eq!(fat32_partition(&m),Some(2048));
+    }
+}
