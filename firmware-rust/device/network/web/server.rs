@@ -12,6 +12,11 @@ const INDEX: &str = include_str!("assets/index.html");
 const CSS: &str = include_str!("assets/style.css");
 const JS: &str = include_str!("assets/app.js");
 
+fn json_string<const N:usize>(out:&mut heapless::String<N>,text:&str)->Result<(),()>{
+    out.push('"')?;
+    for ch in text.chars(){if ch.is_control(){return Err(())}if ch=='"'||ch=='\\'{out.push('\\')?;}out.push(ch)?;}
+    out.push('"')
+}
 async fn reply(socket: &mut TcpSocket<'_>, status: &str, mime: &str, body: &str) {
     let mut head = heapless::String::<512>::new();
     if write!(head, "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n",status,mime,body.len()).is_err() { return; }
@@ -157,16 +162,44 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let _=write!(body,"{{\"state\":\"{:?}\",\"received\":{},\"expected\":{},\"persistent\":false}}",state,received,expected);
             reply(socket,"200 OK",json,&body).await;
         },
+        Ok(Route::SdFiles(offset))=>{
+            let (total,partial)=crate::storage::sd::catalog_status();let mut body=heapless::String::<1536>::new();
+            let _=write!(body,"{{\"total\":{},\"partial\":{},\"mounted\":{},\"items\":[",total,partial,crate::storage::sd::status()==crate::storage::sd::State::Fat32);
+            let end=total.min(offset.saturating_add(4));
+            for index in offset..end{
+                if let Some(m)=crate::storage::sd::media(index){
+                    if index!=offset{let _=body.push(',');}
+                    let _=write!(body,"{{\"index\":{},\"seconds\":{},\"path\":",index,m.seconds);
+                    if json_string(&mut body,m.path().as_str()).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return}
+                    let _=body.push('}');
+                }
+            }
+            let _=write!(body,"],\"next\":");
+            if end<total{let _=write!(body,"{}",end);}else{let _=body.push_str("null");}
+            let _=body.push('}');reply(socket,"200 OK",json,&body).await;
+        },
+        Ok(Route::SdPreview(index))=>action_result(socket,runtime::sd_alarm::preview(index)).await,
+        Ok(Route::SdAlarmSave|Route::SdAlarmDisable)=>{
+            use stackchan_super_core::{apps::reminder::sd_alarm::{Config,Setting},storage::StorageError};
+            let setting=if route==Ok(Route::SdAlarmDisable){Ok(Setting::Disabled)}else{
+                request.windows(4).position(|b|b==b"\r\n\r\n").ok_or(StorageError::Invalid)
+                    .and_then(|p|Config::parse(&request[p+4..]).map(Setting::Configured).map_err(|_|StorageError::Invalid))
+            };
+            match setting.and_then(crate::storage::request::save_sd_alarm){
+                Ok(())=>reply(socket,"202 Accepted",json,"{\"accepted\":true,\"persistent\":false,\"reboot_expected\":true}").await,
+                Err(StorageError::Exhausted)=>reply(socket,"409 Conflict",json,"{\"error\":\"busy or pending settings\"}").await,
+                Err(StorageError::Unavailable)=>reply(socket,"503 Service Unavailable",json,"{\"error\":\"settings partition or verified RTC unavailable\"}").await,
+                Err(_)=>reply(socket,"400 Bad Request",json,"{\"error\":\"invalid media or due time (60 seconds minimum)\"}").await,
+            }
+        },
         Ok(Route::SdAlarmStatus)=>{
-            let a=runtime::sd_alarm::status();let mut body=heapless::String::<512>::new();
-            let _=write!(body,"{{\"state\":\"{:?}\",\"media_valid\":{},\"daily\":{},\"producer_starvations\":{},\"persistent\":\"sd_manifest\",\"next_due_ms\":",a.phase,a.media_valid,a.daily,a.underruns);
+            let a=runtime::sd_alarm::status();let mut body=heapless::String::<768>::new();
+            let _=write!(body,"{{\"state\":\"{:?}\",\"media_valid\":{},\"daily\":{},\"producer_starvations\":{},\"source\":\"{}\",\"persistent\":{},\"settings_available\":{},\"rtc_persisted\":{},\"preview\":{},\"next_due_ms\":",a.phase,a.media_valid,a.daily,a.underruns,a.source,matches!(a.source,"flash"|"sd_manifest"),crate::storage::request::available(),runtime::wall_clock::rtc_state()==2,a.preview);
             if let Some(due)=a.due{let _=write!(body,"{}",due);}else{let _=body.push_str("null");}
             let _=body.push_str(",\"filename\":");
-            if let Some(name)=a.name{
-                let _=body.push('"');
-                for ch in name.as_str().chars(){if ch=='"'||ch=='\\'{let _=body.push('\\');}let _=body.push(ch);}
-                let _=body.push('"');
-            }else{let _=body.push_str("null");}
+            if let Some(name)=a.name{if json_string(&mut body,name.as_str()).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return}}else{let _=body.push_str("null");}
+            let _=body.push_str(",\"path\":");
+            if let Some(c)=runtime::sd_alarm::config(){if json_string(&mut body,c.path()).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return}}else{let _=body.push_str("null");}
             let _=body.push('}');
             reply(socket,"200 OK",json,&body).await;
         },

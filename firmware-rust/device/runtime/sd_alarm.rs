@@ -21,6 +21,7 @@ pub fn configure(config:Config,media_seconds:Option<u32>,source:&'static str){cr
 #[derive(Clone,Copy,Debug)]
 pub struct Status{pub phase:Phase,pub name:Option<Name>,pub time:Option<(u8,u8)>,pub due:Option<i64>,pub media_valid:bool,pub daily:bool,pub underruns:u32,pub source:&'static str,pub preview:bool,pub playback_name:Option<Name>}
 pub fn status()->Status{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();Status{phase:s.phase,name:s.config.map(|c|c.name),time:s.config.map(|c|c.clock()),due:s.planner.and_then(|p|p.due()),media_valid:s.media_seconds.is_some(),daily:s.config.is_some_and(|c|matches!(c.schedule,stackchan_super_core::apps::reminder::sd_alarm::Schedule::Daily(..))),underruns:s.last_underruns,source:s.source,preview:s.preview.is_some(),playback_name:s.preview.map(|(_,name,_,_)|name).or_else(||s.config.map(|c|c.name))}})}
+pub fn config()->Option<Config>{critical_section::with(|cs|STATE.borrow(cs).borrow().config)}
 pub fn ringing()->bool{critical_section::with(|cs|STATE.borrow(cs).borrow().phase.ringing())}
 pub fn stop(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if s.preview.is_some(){end_preview(&mut s);}else if s.phase.ringing(){s.phase=Phase::Stopped;s.ring.reset();}})}
 /// Disarm the SD alarm until restart. The manifest is read-only by design.

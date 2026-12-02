@@ -15,7 +15,7 @@ fatal() {
     exit 1
 }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || fatal "repository not found"
-MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180
+MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= PROVISION_SETTINGS= SECONDS_CAPTURE=180
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --check|--write) [ -z "$MODE" ] || fatal "duplicate mode"; MODE="${1#--}"; shift;;
@@ -32,6 +32,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2;;
         --local-ap) LOCAL_AP=yes; shift;;
+        --provision-settings) PROVISION_SETTINGS=yes; shift;;
         *) fatal "unknown option: $1";;
     esac
 done
@@ -103,6 +104,7 @@ STEP=verified_flash
 LOG="$RUN/$STEP.log"
 ARGS=("$MODE" --port "$PORT" --mac "$MAC" --seconds "$SECONDS_CAPTURE" --yes)
 [ -z "$CONFIG" ] || ARGS+=(--wifi-config "$CONFIG")
+[ -z "$PROVISION_SETTINGS" ] || ARGS+=(--provision-settings)
 # Keep interactive RST instructions visible, save all diagnostics privately.
 # The child prints only step markers, paths, and errors; its raw command logs are private.
 "$PY" -u "$ROOT/firmware-rust/device/flash-cores3.py" "${ARGS[@]}" 2>&1 | tee "$LOG"

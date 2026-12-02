@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown",wifiCommit=false;
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){appearanceControls();jogControls();wavControls();reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){sdControls();appearanceControls();jogControls();wavControls();reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -260,6 +260,56 @@ $("aiSend").addEventListener("click",()=>{
   });
 });
 
+let sdItems=[],sdAvailable=false,sdRtc=false;
+function sdControls(){
+  for(const id of ["sdRefresh","sdIndex","sdPreview","sdStop","sdTime","sdDaily","sdSave","sdDisable","sdCheck"]){
+    $(id).disabled=busy||!authenticated||(["sdSave","sdDisable"].includes(id)&&!sdAvailable)||(id==="sdSave"&&!sdRtc);
+  }
+}
+async function sdStatus(){
+  const s=await request("/api/sd-alarm");sdAvailable=s.settings_available===true;sdRtc=s.rtc_persisted===true;
+  $("sdStatus").textContent="状態: "+s.state+"\n音源: "+(s.filename||"なし")+"\n保存元: "+s.source+"\n次回: "+(s.next_due_ms?new Date(s.next_due_ms).toLocaleString("ja-JP",{timeZone:"Asia/Tokyo"}):"なし")+"\n設定領域: "+(sdAvailable?"利用可能":"未準備")+"\nRTC: "+(sdRtc?"保存確認済み":"未確認")+"\n音源有効: "+s.media_valid;
+}
+async function sdList(){
+  let offset=0,items=[],partial=false,mounted=false;
+  for(let page=0;page<12;page++){
+    const r=await request("/api/sd/files/"+offset);
+    if(!Array.isArray(r.items))throw Error("SD一覧不正");
+    items.push(...r.items);partial=r.partial;mounted=r.mounted;
+    if(r.next===null)break;
+    if(!Number.isInteger(r.next)||r.next<=offset||r.next>48)throw Error("SD一覧不正");
+    offset=r.next;
+  }
+  sdItems=items;
+  $("sdFiles").textContent=(items.map(m=>m.index+"  "+m.path+" ("+m.seconds+"秒)").join("\n")||"対応WAVなし")+(partial?"\n一部のみ取得":"")+(mounted?"":"\nSD未マウント");
+  await sdStatus();
+}
+function selectedSd(){const raw=$("sdIndex").value;if(raw===""||!/^\d+$/.test(raw))return null;return sdItems.find(m=>m.index===Number(raw));}
+$("sdRefresh").addEventListener("click",()=>{if(authenticated&&!busy)return run(sdList);});
+$("sdCheck").addEventListener("click",()=>{if(authenticated&&!busy)return run(sdStatus);});
+$("sdPreview").addEventListener("click",()=>{const m=selectedSd();if(authenticated&&!busy&&m)return run(async()=>{await request("/api/sd/preview/"+m.index,"POST");$("sdStatus").textContent="試聴受付: "+m.path;});});
+$("sdStop").addEventListener("click",()=>{if(authenticated&&!busy)return run(async()=>{await request("/api/reminders/stop-ringing","POST");await sdStatus();});});
+$("sdSave").addEventListener("click",()=>{
+  const m=selectedSd(),at=$("sdTime").value,daily=$("sdDaily").checked;
+  if(!authenticated||busy||!sdAvailable||!sdRtc||!m||!/^\d{2}:\d{2}$/.test(at))return;
+  if(!confirm(at+" JST "+(daily?"毎日":"次回1回")+"\n"+m.path+"\n保存して再起動しますか？"))return;
+  return run(async()=>{
+    const c=await request("/api/clock");
+    if(!Number.isInteger(c.epoch)||!c.rtc_persisted)throw Error("本体RTC未確認");
+    const [h,min]=at.split(":").map(Number);
+    if(h>23||min>59)throw Error("時刻不正");
+    const localDay=Math.floor((c.epoch+32400)/86400)*86400-32400;
+    let due=localDay+h*3600+min*60;if(due<=c.epoch)due+=86400;
+    if(due-c.epoch<60)throw Error("60秒以上先を指定してください");
+    await request("/api/sd-alarm/save","POST",(daily?"daily "+at:"once "+due)+"\n"+m.path+"\n");
+    $("sdStatus").textContent="保存受付。再起動後APへ再接続し登録状態を確認してください（未確認）";
+    authenticated=false;sdAvailable=false;sdRtc=false;
+  });
+});
+$("sdDisable").addEventListener("click",()=>{
+  if(!authenticated||busy||!sdAvailable||!confirm("音楽アラームを解除して保存しますか？"))return;
+  return run(async()=>{await request("/api/sd-alarm/disable","POST");$("sdStatus").textContent="解除受付。再起動後に確認してください（未確認）";sdAvailable=false;sdRtc=false;});
+});
 function reminderControls(){
   for(const id of ["alarmTime","alarmDaily","alarmAdd","reminderId","reminderCancel","reminderRefresh","toneTarget","toneChoice","toneApply","toneCheck"])$(id).disabled=busy||!authenticated;
 }
