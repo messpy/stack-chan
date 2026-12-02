@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown";
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){wavControls();reminderControls();aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -13,7 +13,7 @@ function wifiControls(){
 }
 async function request(path,method="GET",body){
   const headers={"X-Stackchan-Token":token};
-  if(body!==undefined)headers["Content-Type"]="text/plain;charset=UTF-8";
+  if(body!==undefined)headers["Content-Type"]=typeof body==="string"?"text/plain;charset=UTF-8":"application/octet-stream";
   const response=await fetch(path,{method,headers,body,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(7000)});
   if(!response.ok){const error=new Error("HTTP "+response.status);error.status=response.status;throw error;}
 
@@ -162,6 +162,7 @@ function cameraControls(){
   $("liveCamera").disabled=!authenticated||cameraRunning;
   $("liveStart").disabled=!authenticated||busy||cameraRunning;
   $("liveStop").disabled=!cameraRunning;
+  $("photoLocal").disabled=!authenticated||busy||cameraRunning;
 }
 function beginMonitor(){
   if(!authenticated||busy)return false;
@@ -276,3 +277,37 @@ $("reminderRefresh").addEventListener("click",()=>{if(authenticated&&!busy)retur
 async function toneStatus(){const s=await request("/api/reminders/sounds");const names=["標準","低音","高音"];$("toneStatus").textContent="アラーム: "+names[s.alarm]+" / タイマー: "+names[s.timer]+"（RAM）";}
 $("toneApply").addEventListener("click",()=>{if(!authenticated||busy)return;const target=$("toneTarget").value,tone=$("toneChoice").value;if(!["both","alarm","timer"].includes(target)||!["0","1","2"].includes(tone))return;return run(async()=>{await request("/api/reminders/sound/"+target+"/"+tone,"POST");await toneStatus();});});
 $("toneCheck").addEventListener("click",()=>{if(authenticated&&!busy)return run(toneStatus);});
+
+function wavControls(){
+  for(const id of ["wavFile","wavUpload","wavPlay","wavStop","wavCheck"])$(id).disabled=busy||!authenticated||!speaker;
+}
+async function wavStatus(){const s=await request("/api/audio/status");$("wavStatus").textContent=s.state+" · "+s.received+"/"+s.expected+" バイト（RAM）";}
+$("wavUpload").addEventListener("click",()=>{
+  if(!authenticated||busy||!speaker)return;
+  const file=$("wavFile").files?.[0];
+  if(!file||file.size<46||file.size>48044){$("wavStatus").textContent="最大48044バイトのPCM WAVを選択してください";return;}
+  return run(async()=>{
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    await request("/api/audio/begin/"+bytes.length,"POST");
+    for(let i=0;i<bytes.length;i+=1024){await request("/api/audio/chunk/"+i,"POST",bytes.subarray(i,i+1024));$("wavStatus").textContent=Math.min(i+1024,bytes.length)+"/"+bytes.length+" バイト";}
+    await wavStatus();$("wavFile").value="";
+  });
+});
+$("wavPlay").addEventListener("click",()=>{if(authenticated&&!busy&&speaker)return run(async()=>{await request("/api/audio/play","POST");await wavStatus();});});
+$("wavStop").addEventListener("click",()=>{if(authenticated&&!busy&&speaker)return run(async()=>{await request("/api/audio/stop","POST");await wavStatus();});});
+$("wavCheck").addEventListener("click",()=>{if(authenticated&&!busy&&speaker)return run(wavStatus);});
+$("photoLocal").addEventListener("click",()=>{
+  if(!authenticated||busy||cameraRunning)return;
+  return run(async()=>{
+    const response=await fetch("/api/camera/frame",{method:"POST",headers:{"X-Stackchan-Token":token},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(5000)});
+    if(!response.ok)throw new Error("HTTP "+response.status);
+    const raw=new Uint8Array(await response.arrayBuffer());
+    const canvas=document.createElement("canvas");canvas.width=128;canvas.height=96;
+    const context=canvas.getContext("2d"),image=context.createImageData(128,96);
+    rgb565(raw,image.data);context.putImageData(image,0,0);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+    if(!blob)throw new Error("PNG conversion failed");
+    const url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download="stackchan-photo.png";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+});
