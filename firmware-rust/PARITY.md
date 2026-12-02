@@ -67,3 +67,6 @@ Launcher scrolls to source-backed app names; only implemented destinations are e
 
 ## RTC and battery
 Native BM8563 UTC BCD calendar read at boot and write only after explicit authenticated phone clock sync, checked with readback. Invalid BCD, invalid calendar, stopped oscillator or VL flag rejected. JST is used after RTC restore because the RTC does not store timezone. AXP2101 chip ID, battery presence and 0..100 percent checked before displaying battery; read-only polling every five seconds. Internal I2C single-core synchronous transactions; no power control register writes. RTC persistence and battery measurement require physical acceptance. Flash settings commit remains disabled, RTC does not persist alarms or timezone.
+
+## Manual offline clock
+Original archive-local-clock UI from archive-offline.js: year/month/day/hour/minute selection, +/- and save. Calendar clamps invalid day when month/year changes. Saves JST to UTC RTC via existing queue and displays pending/success/failure only after readback. Shortcut added to launcher and Drawer (original nests the clock in the offline app). RTC Web status now reflects verified storage, and API date validation uses RTC supported range. Fix missing MUTED import from previous host CI. No full offline-app voice behavior, timezone persistence, flash settings commit, or physical validation.

@@ -30,7 +30,7 @@ pub async fn input(mut touch:TouchTy){
                     if qr{let _=face::toggle_qr();}
                     else if let Some(screen)=screen{
                         match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){
-                            Some(MenuAction::Navigate(next))=>face::navigate(next),
+                            Some(MenuAction::Navigate(next))=>{if next==Screen::ClockSetup{super::open_clock();}face::navigate(next);},
                             Some(MenuAction::Wifi)=>{let r=crate::network::control::toggle_ap();log::info!("[wifi] local_ap_request={:?}",r);},
                             Some(MenuAction::Qr)=>{if face::toggle_qr(){face::navigate(Screen::Face);}},
                             Some(MenuAction::Timer)=>super::toggle_timer(),

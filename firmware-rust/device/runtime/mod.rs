@@ -14,8 +14,8 @@ use stackchan_super_core::{Error,apps::timer::controller::{Controller,Phase}};
 pub enum SoundState{Unavailable,Idle,Queued,Playing,Done,Failed}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Sound{Test,Alarm,WallAlarm}
-struct State{timer:Controller,alarm:stackchan_super_core::apps::alarm::Alarm,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
-static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{timer:Controller::new(),alarm:stackchan_super_core::apps::alarm::Alarm::new(),draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
+struct State{timer:Controller,clock_parts:stackchan_super_core::system::rtc::Parts,clock_field:u8,clock_result:u8,alarm:stackchan_super_core::apps::alarm::Alarm,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
+static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{timer:Controller::new(),clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,alarm:stackchan_super_core::apps::alarm::Alarm::new(),draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
 fn now()->u64{Instant::now().as_millis()}
 pub fn init(speaker:bool,touch:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=speaker;s.touch=touch;s.sound=if speaker{SoundState::Idle}else{SoundState::Unavailable};});}
 pub fn start_timer(seconds:u32)->Result<(),Error>{critical_section::with(|cs|STATE.borrow(cs).borrow_mut().timer.start(now(),seconds))}
@@ -40,17 +40,29 @@ fn epoch_ms()->Option<i64>{
 pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     use stackchan_super_core::ui::local_apps::View;
     let clock_ready=epoch_ms().is_some_and(|x|(1_700_000_000_000..4_102_444_800_000).contains(&x));
+    let rtc_state=wall_clock::rtc_state();
     let (ir_state,ir_count)=ir::status();
     let (head_state,_)=head::status();
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();View{
-        ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:s.timer.phase(),remaining:s.timer.remaining(now()),alarm:s.alarm.phase(),
+        clock_parts:s.clock_parts,clock_field:s.clock_field,clock_result:s.clock_result,rtc_state,ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:s.timer.phase(),remaining:s.timer.remaining(now()),alarm:s.alarm.phase(),
         armed_hour:s.alarm.hour,armed_minute:s.alarm.minute,armed_daily:s.alarm.daily,
         clock_ready,volume:s.volume,speaker:s.speaker
     }})
 }
+pub fn open_clock(){
+    let p=wall_clock::now().and_then(|(epoch,_)|stackchan_super_core::system::rtc::Parts::from_jst(epoch)).unwrap_or(stackchan_super_core::system::rtc::Parts::initial());
+    critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.clock_parts=p;s.clock_field=0;s.clock_result=0;});
+}
 pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
     use stackchan_super_core::ui::local_apps::Action::*;
     let epoch=epoch_ms();
+    if action==ClockSave{
+        let parts=critical_section::with(|cs|STATE.borrow(cs).borrow().clock_parts);
+        let epoch=parts.to_jst_epoch();
+        if let Some(e)=epoch{wall_clock::sync(e,540);}
+        critical_section::with(|cs|STATE.borrow(cs).borrow_mut().clock_result=if epoch.is_some(){1}else{2});
+        return;
+    }
     match action{IrSend=>{let _=ir::send();return;},Head(d)=>{let _=head::request(d);return;},_=>{}}
     critical_section::with(|cs|{
         let mut s=STATE.borrow(cs).borrow_mut();
@@ -65,7 +77,9 @@ pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
             AlarmArm=>{if let Some(epoch)=epoch{let d=s.draft;if s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Idle{let _=s.alarm.arm(epoch,d.hour,d.minute,d.daily);}}},
             AlarmCancel=>{s.alarm.cancel();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
             AlarmStop=>{s.alarm.stop_ring();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
-            IrSend|Head(_)=>{},
+            ClockAdjust(n)=>{let field=s.clock_field;s.clock_parts.adjust(field,n);s.clock_result=0;},
+            ClockNext=>{s.clock_field=(s.clock_field+1)%5;s.clock_result=0;},
+            ClockSave|IrSend|Head(_)=>{},
             Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
         }
     });

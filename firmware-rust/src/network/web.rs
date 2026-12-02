@@ -99,7 +99,7 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
             let (epoch,offset)=p[16..].split_once('/').ok_or(Reject::BadRequest)?;
             let epoch=epoch.parse::<u64>().map_err(|_|Reject::BadRequest)?;
             let offset=offset.parse::<i16>().map_err(|_|Reject::BadRequest)?;
-            if !(1577836800..4102444800).contains(&epoch) || !(-720..=840).contains(&offset) {return Err(Reject::BadRequest);}
+            if !crate::system::rtc::valid_epoch(epoch) || !(-720..=840).contains(&offset) {return Err(Reject::BadRequest);}
             Route::ClockSync(epoch,offset)
         }
         ("POST",p) if p.starts_with("/api/expression/") =>

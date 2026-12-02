@@ -24,6 +24,7 @@ const MAIN:&[Row]=&[
     row("Wi-Fi設定",Action,Some(Navigate(Screen::Wifi)),Some(Icon::Wifi)),
     row("アラーム設定",Action,Some(Navigate(Screen::Alarm)),Some(Icon::Clock)),
     row("設定",Action,Some(Navigate(Screen::Settings)),Some(Icon::Apps)),
+    row("時計設定",Action,Some(Navigate(Screen::ClockSetup)),Some(Icon::Clock)),
 ];
 const FACES:&[Row]=&[
     row("戻る",Action,Some(Navigate(Screen::Drawer)),Some(Icon::Back)),

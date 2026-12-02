@@ -1,5 +1,5 @@
 //! Face AppBar, same positions as chat-status-bar.ts. No invented battery value.
-use super::{font,icons::{self,Icon},menu::{SURFACE,TEXT,APPS_X,MENU_X}};
+use super::{font,icons::{self,Icon},menu::{SURFACE,TEXT,MUTED,APPS_X,MENU_X}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
 pub enum Network{#[default] Offline,Connecting,Connected,Ap}
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]

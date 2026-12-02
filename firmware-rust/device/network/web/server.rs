@@ -70,7 +70,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::ClockStatus) => {
             let mut body=heapless::String::<128>::new();
             if let Some((epoch,offset))=runtime::wall_clock::now(){
-                let _=write!(body,"{{\"epoch\":{},\"offset_minutes\":{},\"rtc_persisted\":false}}",epoch,offset);
+                let _=write!(body,"{{\"epoch\":{},\"offset_minutes\":{},\"rtc_persisted\":{}}}",epoch,offset,runtime::wall_clock::rtc_state()==2);
             }else{let _=body.push_str("{\"epoch\":null,\"rtc_persisted\":false}");}
             reply(socket,"200 OK",json,&body).await;
         }

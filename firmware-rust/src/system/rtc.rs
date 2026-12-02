@@ -36,3 +36,38 @@ pub fn encode(epoch:u64)->Option<[u8;7]>{
     c=b;c[1]=0x6a;assert!(decode(0,c).is_none());
     assert!(encode(0).is_none());assert!(encode(4_102_444_800).is_none());
 }}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Parts{pub year:u16,pub month:u8,pub day:u8,pub hour:u8,pub minute:u8}
+impl Parts{
+    pub const fn initial()->Self{Self{year:2026,month:1,day:1,hour:0,minute:0}}
+    pub fn from_jst(epoch:u64)->Option<Self>{
+        let b=encode(epoch.checked_add(32400)?)?;
+        Some(Self{year:(2000+decimal(b[6])?) as u16,month:decimal(b[5])? as u8,day:decimal(b[3])? as u8,hour:decimal(b[2])? as u8,minute:decimal(b[1])? as u8})
+    }
+    pub fn to_jst_epoch(self)->Option<u64>{
+        if !(2024..=2099).contains(&self.year){return None;}
+        let b=[0,bcd(self.minute as u32),bcd(self.hour as u32),bcd(self.day as u32),0,bcd(self.month as u32),bcd((self.year-2000) as u32)];
+        let e=decode(0,b)?.checked_sub(32400)?;
+        valid_epoch(e).then_some(e)
+    }
+    pub fn adjust(&mut self,field:u8,delta:i8){
+        fn wrap(v:u16,lo:u16,hi:u16,d:i8)->u16{(i32::from(v)-i32::from(lo)+i32::from(d)).rem_euclid(i32::from(hi-lo+1)) as u16+lo}
+        match field{
+            0=>self.year=wrap(self.year,2024,2099,delta),
+            1=>self.month=wrap(self.month as u16,1,12,delta) as u8,
+            2=>self.day=wrap(self.day as u16,1,days(self.year.into(),self.month.into()) as u16,delta) as u8,
+            3=>self.hour=wrap(self.hour as u16,0,23,delta) as u8,
+            4=>self.minute=wrap(self.minute as u16,0,59,delta) as u8,
+            _=>{}
+        }
+        self.day=self.day.min(days(self.year.into(),self.month.into()) as u8);
+    }
+    pub fn bytes(self)->[u8;16]{
+        let y=self.year;let m=self.month;let d=self.day;let h=self.hour;let n=self.minute;
+        [b'0'+(y/1000) as u8,b'0'+(y/100%10) as u8,b'0'+(y/10%10) as u8,b'0'+(y%10) as u8,b'/',b'0'+m/10,b'0'+m%10,b'/',b'0'+d/10,b'0'+d%10,b' ',b'0'+h/10,b'0'+h%10,b':',b'0'+n/10,b'0'+n%10]
+    }
+}
+#[cfg(test)]mod local_tests{use super::*;
+#[test]fn jst_calendar_and_leap(){let mut p=Parts{year:2024,month:2,day:29,hour:0,minute:0};let e=p.to_jst_epoch().unwrap();assert_eq!(Parts::from_jst(e),Some(p));p.adjust(0,1);assert_eq!(p.day,28);assert_eq!(p.bytes(),*b"2025/02/28 00:00");p.day=30;assert!(p.to_jst_epoch().is_none());}
+}
