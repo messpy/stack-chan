@@ -1,7 +1,7 @@
 import {Container,Label,Text,Skin,Style,Behavior} from 'piu/MC';
 import {uiFont} from 'ui-theme';
 import {getSettings} from 'archive-vault';
-import {nextDailyDue,japaneseClock} from 'archive-reminder-time';
+import {nextDailyDue,japaneseClock,ringingDetails} from 'archive-reminder-time';
 let robot,actions,hour=7,minute=0,daily=true,index=0,ringItem,ringClose;
 const pad=n=>('0'+n).slice(-2),clock=()=>pad(hour)+':'+pad(minute);
 const body=new Style({font:uiFont(),color:'black',horizontal:'center',vertical:'middle'});
@@ -16,9 +16,13 @@ export function startAlarmSettings(context,callbacks){
  robot=context;actions=callbacks;
  robot.ui.miniApps.register({id:'archive-alarm-ringing',hidden:true,title:'アラーム',create(context){
   ringClose=context.close;
-  const stop=button('停止',()=>{stop.string='停止中';actions.stop();},{left:12,right:12,top:78,bottom:14});
+  let settings={};try{settings=getSettings()||{};}catch(_){}
+  const detail=ringingDetails(ringItem,settings,Date.now());
+  const stop=button('停止',()=>{stop.string='停止中';actions.stop();},{left:12,right:12,top:94,bottom:14});
   stop.skin=new Skin({fill:['#c12d3c','#8e1d29']});stop.style=new Style({font:'k8x12-24',color:'white',horizontal:'center',vertical:'middle'});
-  return {content:new Container(null,{left:0,right:0,top:0,bottom:0,skin:new Skin({fill:'#fff4e6'}),contents:[new Text(null,{left:12,right:12,top:8,height:60,style:body,string:((ringItem?.kind==='timer')?'タイマー終了':'アラーム')+'\n'+String(ringItem?.title||'') .slice(0,60)}),stop]}),dispose(){if(ringClose){ringClose=undefined;actions.stop();}}};
+  return {content:new Container(null,{left:0,right:0,top:0,bottom:0,skin:new Skin({fill:'#fff4e6'}),contents:[
+   new Label(null,{left:8,right:8,top:4,height:34,style:new Style({font:'k8x12-24',color:'black',horizontal:'center'}),string:detail.time}),
+   new Text(null,{left:8,right:8,top:40,height:48,style:body,string:detail.label+': '+detail.sound}),stop]}),dispose(){if(ringClose){ringClose=undefined;actions.stop();}}};
  }});
  robot.ui.miniApps.register({id:'archive-alarm',title:'アラーム',create(){
   const last=getSettings().reminders.filter(r=>r.kind==='alarm').slice(-1)[0];if(last){const t=japaneseClock(last.due);hour=t.hour;minute=t.minute;daily=last.repeat==='daily';}
