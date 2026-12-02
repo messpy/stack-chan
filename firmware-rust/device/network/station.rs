@@ -60,12 +60,12 @@ async fn observe(stack: Stack<'_>) {
     }
 }
 
-pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>) {
+pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>) -> bool {
     let cfg = wifi::Config::Station(
         StationConfig::default().with_ssid(config::SSID).with_password(config::PASSWORD.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal),
     );
-    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return; }
+    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=sta state=failed reason=config"); return false; }
     let (stack, mut task) = embassy_net::new(iface, Config::dhcpv4(Default::default()), resources, seed);
     let _ = spawner;
     // Keep controller ownership in this task instead of transferring it to a detached task.
@@ -79,6 +79,8 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
     // Scoped runner and link futures are dropped before returning.
     if controller.stop_async().await.is_err() {
         warn!("[wifi] mode=sta state=failed reason=radio_stop");
+        return false;
     }
+    true
 
 }
