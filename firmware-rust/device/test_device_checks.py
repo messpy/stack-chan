@@ -1,7 +1,7 @@
 import hashlib
 import struct
 import unittest
-from check_boot import validate, STAGES
+from check_boot import validate, validate_late_capture, STAGES
 from backup_check import partition_table, macs, LEGACY_CORES3
 
 def boot():
@@ -21,6 +21,16 @@ class Checks(unittest.TestCase):
     def test_order(self):
         with self.assertRaises(ValueError):
             validate(boot().replace(STAGES[2], "missing"))
+    def test_late_capture(self):
+        evidence = "\n".join(
+            f"[face] state=alive updated_frames={n*190} uptime_ms={n*30010} window_frames=190 window_ms=30010 avg_draw_ms=14 max_draw_ms=307"
+            for n in (1,2,3))
+        self.assertEqual(validate_late_capture(evidence), (90030,570))
+        with self.assertRaises(ValueError):
+            validate(evidence)
+        for bad in (evidence+"\nrst:0x1", evidence+"\n[startup] component=display state=done", evidence.rsplit("\n",1)[0], evidence+"\n[FATAL] error"):
+            with self.assertRaises(ValueError):
+                validate_late_capture(bad)
     def test_partition(self):
         entry = struct.pack("<HBBII16sI", 0x50aa, 0, 0, 0x10000, 0x100000, b"factory", 0)
         checksum = b"\xeb\xeb" + b"\xff"*14 + hashlib.md5(entry).digest()
