@@ -1,6 +1,6 @@
 use embassy_time::{Duration,Instant,Timer};
 use stackchan_super_core::{touch::{Gesture,Action},face::Emotion};
-use crate::{board::TouchTy,super_face};
+use crate::{board::TouchTy,face};
 #[embassy_executor::task]
 pub async fn input(mut touch:TouchTy){
     let mut gesture=Gesture::default();let mut failed=false;
@@ -11,9 +11,9 @@ pub async fn input(mut touch:TouchTy){
                     match action{
                         Action::ToggleTimer=>super::toggle_timer(),
                         Action::CycleExpression=>{
-                            let (old,_)=super_face::expression_status();
+                            let (old,_)=face::expression_status();
                             let next=match old{Emotion::Neutral=>Emotion::Happy,Emotion::Happy=>Emotion::Angry,Emotion::Angry=>Emotion::Sad,Emotion::Sad=>Emotion::Sleepy,_=>Emotion::Neutral};
-                            super_face::request_expression(next);
+                            face::request_expression(next);
                         }
                     }
                 }
