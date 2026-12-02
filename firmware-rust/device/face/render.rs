@@ -6,6 +6,33 @@ use log::{info, error};
 use crate::board::DisplayTy;
 use core::sync::atomic::{AtomicU8, Ordering};
 use stackchan_super_core::face::Emotion;
+use stackchan_super_core::network::wifi::WifiQr;
+use crate::network::{config, control};
+
+const QR_DISPLAY_MS: u64 = 60_000;
+
+// Two full LCD scanlines fit in the existing 1440-byte DMA band buffer.
+// The face task remains the only owner of the display.
+async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<&WifiQr>) -> bool {
+    const WIDTH: usize = 320;
+    const ROWS: usize = 2;
+    const LEN: usize = WIDTH * ROWS * 2;
+    for y in (0..240).step_by(ROWS) {
+        if qr.is_some() && control::state() != control::State::Ap { return false; }
+        for row in 0..ROWS {
+            for x in 0..WIDTH {
+                let value = if qr.is_some_and(|q| q.white_pixel(x as i32, (y + row) as i32)) { 255 } else { 0 };
+                let i = (row * WIDTH + x) * 2;
+                buf[i] = value;
+                buf[i + 1] = value;
+            }
+        }
+        if display.blit(0, y as i32, WIDTH as u32, ROWS as u32, &buf[..LEN]).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
 
 static REQUESTED: AtomicU8 = AtomicU8::new(0);
 static APPLIED: AtomicU8 = AtomicU8::new(255);
@@ -21,6 +48,9 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut previous: Option<Pose> = None;
     let mut buf = [0u8; MAX_BAND_BYTES];
     let mut failures = 0u32;
+    let mut ap_seen = false;
+    let mut qr_dirty = false;
+    let mut qr_until = 0u64;
     let mut frames = 0u32;
     let mut window_frames = 0u32;
     let mut window_draw_ms = 0u64;
@@ -29,6 +59,40 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut report_at = started.saturating_add(30_000);
     loop {
         let now = Instant::now().as_millis();
+        let ap = control::state() == control::State::Ap;
+        if !ap { ap_seen = false; }
+        // Complete the first face frame before presenting the setup overlay.
+        if ap && !ap_seen && frames > 0 && !qr_dirty {
+            ap_seen = true;
+            if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {
+                // Mark dirty BEFORE transferring any credential-bearing pixels.
+                qr_dirty = true;
+                APPLIED.store(255, Ordering::Relaxed);
+                if paint_setup(display, &mut buf, Some(&qr)).await {
+                    qr_until = Instant::now().as_millis().saturating_add(QR_DISPLAY_MS);
+                    info!("[wifi] qr=shown duration_ms={}", QR_DISPLAY_MS);
+                } else {
+                    qr_until = 0;
+                    error!("[wifi] qr=failed reason=lcd_or_session");
+                }
+            } else {
+                error!("[wifi] qr=failed reason=encode");
+            }
+        }
+        if qr_dirty {
+            if control::state() == control::State::Ap && Instant::now().as_millis() < qr_until {
+                Timer::after(Duration::from_millis(100)).await;
+                continue;
+            }
+            if !paint_setup(display, &mut buf, None).await {
+                error!("[wifi] qr=clear_failed reason=lcd");
+                Timer::after(Duration::from_millis(500)).await;
+                continue;
+            }
+            qr_dirty = false;
+            previous = None;
+            info!("[wifi] qr=hidden");
+        }
         let mut pose = motion.at(now.saturating_sub(started));
         pose.emotion = decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral);
         if previous != Some(pose) {
