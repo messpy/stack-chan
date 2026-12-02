@@ -23,14 +23,14 @@ pub async fn run(spawner: Spawner, radio: WIFI<'static>, rng: Rng, _store: Optio
         return;
     }
     info!("[wifi] state=starting mode={:?}", mode);
-    let (controller, interfaces) = match wifi::new(radio, Default::default()) {
+    let (mut controller, interfaces) = match wifi::new(radio, Default::default()) {
         Ok(parts) => parts,
         Err(_) => { warn!("[wifi] state=failed reason=radio_init"); return; }
     };
     let seed = ((rng.random() as u64) << 32) | rng.random() as u64;
     let mut resources=StackResources::<3>::new();
     match mode {
-        Mode::Station => station::run(spawner, controller, interfaces.station, seed, &mut resources).await,
+        Mode::Station => station::run(spawner, &mut controller, interfaces.station, seed, &mut resources).await,
         Mode::AccessPoint => access_point::run(spawner, controller, interfaces.access_point, seed, &mut resources).await,
         Mode::Off => {}
     }
