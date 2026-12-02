@@ -292,3 +292,28 @@ Use a clean dedicated checkout of stackchan-super-rust at an explicitly verified
 
 ## Legacy CoreS3 table and resume without rebuilding
 Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. Fresh double read/SHA256, chip identity, security, app image fit and full readback remain mandatory. No table or data partition rewrite. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
+
+
+## Two QR pages and browser categories (current behavior)
+
+The QR overlay has two labeled tabs: 1. Wi-Fi and 2. Browser.
+The first encodes dedicated WPA2 AP credentials only. The second encodes
+http://192.168.4.1/ without credentials or a web token. The Browser tab is
+disabled if the web server is not configured. A successful DHCP ACK
+transmission can automatically select Browser once per AP session when the
+Wi-Fi QR is visible; this does not prove client receipt or browser launch.
+Either tab can be selected manually; Close dismisses the overlay and a
+60-second timeout still applies after each successful draw. AP exit and
+alarm priority clear the QR. No captive portal or external network is required.
+
+The embedded browser page follows the stackchan-super
+firmware/host/app/archive-web-page.js category order and color palette:
+会話, カメラ・操作, 記録, 音声, 設定. Existing Rust API handlers and
+authentication are retained. Head movement, expressions, IR and microphone
+diagnostics are under control; speaker volume/test under audio; Wi-Fi
+staging and timer under settings. Unsupported conversation, camera/LIVE,
+SD records, custom audio, AI configuration and face editor controls are
+explicitly disabled, not simulated. The user still enters the separate web
+token. No legacy RPC, cloud service, CDN or credential persistence added.
+Physical QR readability, browser rendering and hardware behavior remain
+unverified.
