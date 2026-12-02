@@ -205,3 +205,5 @@ pub mod sd_bus;
 pub mod sdcard;
 
 pub mod multi;
+
+pub mod fat32;
