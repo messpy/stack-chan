@@ -116,9 +116,37 @@ async fn read_and_handle(socket:&mut TcpSocket<'_>, request:&mut [u8;MAX_REQUEST
             Ok(n) if n>0 => used+=n,
             _ => return,
         }
-        if request[..used].windows(4).any(|b|b==b"\r\n\r\n") {
-            handle(socket,&request[..used]).await;
-            return;
+        if let Some(end) = request[..used].windows(4).position(|b|b==b"\r\n\r\n").map(|n|n+4) {
+            let length = (|| {
+                let head = core::str::from_utf8(&request[..end-4]).ok()?;
+                let mut length = None;
+                for line in head.split("\r\n").skip(1) {
+                    let (name,value) = line.split_once(':')?;
+                    if name.eq_ignore_ascii_case("transfer-encoding") { return None; }
+                    if name.eq_ignore_ascii_case("content-length") {
+                        let value = value.trim();
+                        if length.is_some() || value.is_empty() || !value.bytes().all(|b|b.is_ascii_digit()) { return None; }
+                        length = Some(value.parse::<usize>().ok()?);
+                    }
+                }
+                Some(length.unwrap_or(0))
+            })();
+            let Some(length) = length else {
+                reply(socket,"400 Bad Request","application/json","{}").await;
+                return;
+            };
+            if length > 192 || end + length > MAX_REQUEST {
+                reply(socket,"413 Content Too Large","application/json","{}").await;
+                return;
+            }
+            if used > end + length {
+                reply(socket,"400 Bad Request","application/json","{}").await;
+                return;
+            }
+            if used == end + length {
+                handle(socket,&request[..used]).await;
+                return;
+            }
         }
     }
 }
