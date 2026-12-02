@@ -2,7 +2,7 @@
 use core::cell::Cell;
 use critical_section::Mutex;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Request { StartAp, StopAp }
+pub enum Request { StartAp, StopAp, SaveSettings }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum State { Unavailable, OfflineReady, Station, Ap, Switching, Stopped, Failed }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -45,6 +45,7 @@ pub(crate) fn take()->Option<Request>{
 }
 pub(crate) async fn wait()->Request{
     loop{
+        if crate::storage::request::commit_ready(){return Request::SaveSettings;}
         if let Some(r)=take(){return r;}
         embassy_time::Timer::after(embassy_time::Duration::from_millis(100)).await;
     }
