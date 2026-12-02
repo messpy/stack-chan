@@ -51,6 +51,8 @@ impl Settings {
         Ok(s)
     }
 }
+// Distinguish factory-erased records from damaged or unsupported records.
+enum Slot { Empty, Valid(Settings), Invalid }
 pub struct Store<F> { flash:F, base:u32, sector:u32 }
 impl<F:FlashIo> Store<F> {
     pub fn new(flash:F, base:u32, partition_len:u32)->Result<Self,StorageError>{
@@ -63,20 +65,26 @@ impl<F:FlashIo> Store<F> {
         }
         Ok(Self{flash,base,sector})
     }
-    fn read(&mut self,slot:u32)->Result<Option<Settings>,StorageError>{
+    fn read(&mut self,slot:u32)->Result<Slot,StorageError>{
         let mut b=[0;LEN];
         self.flash.read(self.base+slot*self.sector,&mut b)?;
-        Ok(Settings::decode(&b).ok())
+        if b.iter().all(|&byte|byte==0xff){return Ok(Slot::Empty);}
+        Ok(match Settings::decode(&b){
+            Ok(s)=>Slot::Valid(s),
+            Err(_)=>Slot::Invalid,
+        })
     }
     pub fn load(&mut self)->Result<Option<(u32,Settings)>,StorageError>{
         let a=self.read(0)?;
         let b=self.read(1)?;
-        Ok(match(a,b){
-            (Some(a),Some(b)) if b.generation>a.generation=>Some((1,b)),
-            (Some(a),_)=>Some((0,a)),
-            (_,Some(b))=>Some((1,b)),
-            _=>None,
-        })
+        match(a,b){
+            (Slot::Valid(a),Slot::Valid(b)) if b.generation>a.generation=>Ok(Some((1,b))),
+            (Slot::Valid(a),_)=>Ok(Some((0,a))),
+            (_,Slot::Valid(b))=>Ok(Some((1,b))),
+            (Slot::Empty,Slot::Empty)=>Ok(None),
+            // Never silently overwrite a damaged or unknown settings format.
+            _=>Err(StorageError::Invalid),
+        }
     }
     pub fn save(&mut self,mut s:Settings)->Result<(),StorageError>{
         let slot=match self.load()?{
@@ -101,6 +109,57 @@ impl<F:FlashIo> Store<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct MockFlash {
+        bytes:[u8;1024],
+        erases:u32,
+        fail_after:Option<usize>,
+    }
+    impl MockFlash {
+        fn new()->Self{Self{bytes:[0xff;1024],erases:0,fail_after:None}}
+    }
+    impl FlashIo for MockFlash {
+        fn capacity(&self)->u32{1024}
+        fn erase_size(&self)->u32{512}
+        fn write_size(&self)->u32{4}
+        fn read(&mut self,o:u32,b:&mut[u8])->Result<(),StorageError>{
+            b.copy_from_slice(&self.bytes[o as usize..o as usize+b.len()]);Ok(())
+        }
+        fn erase(&mut self,a:u32,b:u32)->Result<(),StorageError>{
+            self.bytes[a as usize..b as usize].fill(0xff);self.erases+=1;Ok(())
+        }
+        fn program(&mut self,o:u32,b:&[u8])->Result<(),StorageError>{
+            let n=self.fail_after.take().unwrap_or(b.len()).min(b.len());
+            for (dst,src) in self.bytes[o as usize..o as usize+n].iter_mut().zip(&b[..n]){
+                if *dst & *src != *src{return Err(StorageError::Io);}
+                *dst &= *src;
+            }
+            if n!=b.len(){return Err(StorageError::Io);} Ok(())
+        }
+    }
+    #[test] fn interrupted_update_preserves_previous_record(){
+        let mut s=Store::new(MockFlash::new(),0,1024).unwrap();
+        assert!(s.load().unwrap().is_none());
+        let mut v=Settings::default();
+        s.save(v).unwrap();
+        s.save(v).unwrap();
+        assert_eq!(s.flash.erases,1);
+        v.volume=80;
+        s.flash.fail_after=Some(32);
+        assert_eq!(s.save(v),Err(StorageError::Io));
+        assert_eq!(s.load().unwrap().unwrap().1.volume,50);
+        s.save(v).unwrap();
+        let (_,loaded)=s.load().unwrap().unwrap();
+        assert_eq!(loaded.volume,80);
+        assert_eq!(loaded.generation,2);
+    }
+    #[test] fn no_valid_record_blocks_erase(){
+        let mut flash=MockFlash::new();
+        flash.bytes[0]=0;
+        let mut s=Store::new(flash,0,1024).unwrap();
+        assert!(matches!(s.load(),Err(StorageError::Invalid)));
+        assert_eq!(s.save(Settings::default()),Err(StorageError::Invalid));
+        assert_eq!(s.flash.erases,0);
+    }
     #[test] fn settings_snapshot_is_independent(){
         let mut original=Settings::default();
         crate::network::profiles::apply_web_change(&mut original.profiles,"lab\npassword123",false).unwrap();

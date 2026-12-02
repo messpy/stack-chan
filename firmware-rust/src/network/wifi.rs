@@ -9,6 +9,17 @@ pub enum State { Disabled, Starting, Associating, WaitingForIp, Connected, Acces
 
 pub const RETRY_MS: u64 = 3000;
 pub const DHCP_NOTICE_MS: u64 = 15000;
+pub const DHCP_TIMEOUT_MS: u64 = 30000;
+
+/// A continuous associated link without an IP must not block profile fallback.
+#[derive(Default)]
+pub struct DhcpWait { since: Option<u64> }
+impl DhcpWait {
+    pub fn elapsed(&mut self, now:u64, link:bool, has_ip:bool)->Option<u64>{
+        if !link || has_ip {self.since=None;return None;}
+        Some(now.saturating_sub(*self.since.get_or_insert(now)))
+    }
+}
 
 /// This prototype supports WPA2 passphrases, not open networks or raw PSKs.
 /// No credentials are stored by this function.
@@ -27,6 +38,15 @@ pub fn validate(mode: Mode, ssid: &str, password: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn dhcp_deadline_resets_on_ip_or_disconnect(){
+        let mut wait=DhcpWait::default();
+        assert_eq!(wait.elapsed(100,true,false),Some(0));
+        assert_eq!(wait.elapsed(30100,true,false),Some(DHCP_TIMEOUT_MS));
+        assert_eq!(wait.elapsed(30200,true,true),None);
+        assert_eq!(wait.elapsed(40000,true,false),Some(0));
+        assert_eq!(wait.elapsed(45000,false,false),None);
+        assert_eq!(wait.elapsed(50000,true,false),Some(0));
+    }
     #[test] fn mode_validation() {
         assert_eq!(validate(Mode::Off, "", ""), Ok(()));
         assert_eq!(validate(Mode::Off, "x", "12345678"), Err(Error::InvalidInput));

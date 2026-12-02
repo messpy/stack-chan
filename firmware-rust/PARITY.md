@@ -34,3 +34,6 @@ credentials/backups. This checklist is not certification.
 
 ## Wi-Fi staging checkpoint
 Authenticated AP endpoints accept one validated profile change in RAM, expose staging status, and allow cancellation. This does not change the active profile or write flash. The browser settings form is deferred until a verified commit flow exists. The esp-radio 0.18 controller Drop implementation logs deinit failure without returning it: do not use Drop alone as proof of radio shutdown. Flash commit requires a verified shutdown result and credential protection review. No hardware validation yet.
+
+## Storage recovery and DHCP deadline
+The settings store distinguishes erased from corrupt/unsupported records. It recovers an intact slot after interrupted updates, but refuses to erase if neither slot is valid and any slot is damaged. Host fault-injection tests cover interrupted program, recovery, unchanged writes, and fail-closed behavior. STA now leaves a continuously associated link without DHCP after 30 seconds (15-second notice), allowing the existing next-profile/AP fallback policy. This does not prove radio deinitialization; Flash commit remains disabled. The physical driver and credential protection still require validation.
