@@ -14,7 +14,7 @@ const DHCP_CLIENT_PORT: u16 = 68;
 /// for a lease from some other network, forcing it back to DISCOVER). Addresses are
 /// derived from the client MAC, so every exchange is stateless and re-offers are
 /// stable.
-pub async fn dhcp_server(stack: Stack<'static>) {
+pub async fn dhcp_server(stack: Stack<'_>) {
     let mut rx_meta = [PacketMetadata::EMPTY; 4];
     let mut rx_buf = [0u8; 640];
     let mut tx_meta = [PacketMetadata::EMPTY; 4];
