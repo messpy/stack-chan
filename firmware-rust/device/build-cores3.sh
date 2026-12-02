@@ -45,6 +45,8 @@ git -C "$RUN/upstream" submodule status --recursive > "$RUN/submodules.txt" || f
 if grep -Eq '^[+U-]' "$RUN/submodules.txt"; then fatal "submodule checkout mismatch"; fi
 STEP=overlay
 run python3 "$ROOT/device/prepare.py" "$RUN/upstream" "$ROOT" "$@"
+STEP=radio_overlay
+run python3 "$ROOT/device/patch_radio.py" "$RUN/upstream/boards/m5stack"
 STEP=build
 cd "$RUN/upstream/boards/m5stack" || fatal "missing board directory"
 # Never source upstream export-esp.sh: it contains a developer-specific path.
