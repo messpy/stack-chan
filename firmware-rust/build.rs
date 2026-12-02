@@ -14,6 +14,8 @@ fn main(){
         chars.extend(source.chars().filter(|c|!c.is_ascii()));
     }
     for path in ["src/ui/mod.rs","src/ui/menu.rs","src/ui/drawer.rs","src/ui/local_apps.rs"]{println!("cargo:rerun-if-changed={path}");}
+    // File names are runtime strings. Include the supported kana glyphs.
+    chars.extend((0x3041..=0x30ff).filter_map(char::from_u32).filter(|&c|font.has_glyph(c)));
     chars.sort_unstable();chars.dedup();
     for (name,size,list) in [("SMALL",12.0,chars),("LARGE",24.0,"0123456789:-".chars().collect())]{
         writeln!(output,"static {name}: &[Glyph] = &[").unwrap();

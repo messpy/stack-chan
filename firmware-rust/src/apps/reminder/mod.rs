@@ -92,3 +92,5 @@ use super::*;
 #[test]fn restore_does_not_rearm_expired_once(){
 let epoch=1_800_000_000_000;let mut a=Scheduler::new();a.alarm(epoch,7,0,false).unwrap();a.alarm(epoch,8,0,true).unwrap();let saved=a.saved_alarms();let mut b=Scheduler::new();b.restore_alarms(saved,Some(epoch+86_400_000));assert_eq!(b.count(),1);assert!(b.saved_alarms()[0].unwrap().daily);
 }}
+
+pub mod sd_alarm;

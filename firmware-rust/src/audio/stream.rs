@@ -4,10 +4,11 @@
 use crate::Error;
 pub struct Ring<const N:usize>{bytes:[u8;N],read:usize,used:usize,finished:bool,underruns:u32}
 impl<const N:usize> Ring<N>{
-    pub fn new()->Result<Self,Error>{
+    pub const fn new()->Result<Self,Error>{
         if N<4||N%2!=0{return Err(Error::InvalidInput)}
         Ok(Self{bytes:[0;N],read:0,used:0,finished:false,underruns:0})
     }
+    pub fn reset(&mut self){self.read=0;self.used=0;self.finished=false;self.underruns=0;}
     pub fn available(&self)->usize{self.used}
     pub fn free(&self)->usize{N-self.used}
     pub fn underruns(&self)->u32{self.underruns}

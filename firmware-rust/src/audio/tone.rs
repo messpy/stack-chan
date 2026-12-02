@@ -55,3 +55,30 @@ pub fn melody(freq:u32,volume:u8,out:&mut[u8])->Result<usize,Error>{
         assert_eq!(melody(1047,0,&mut out),Ok(MELODY_BYTES));assert!(out.iter().all(|&v|v==0));
     }
 }
+
+/// Generate the same waveform as synthesize/melody, but only the DMA window
+/// requested, without a 28.8 KiB intermediate allocation.
+pub fn window(freq:u32,volume:u8,melodic:bool,start:usize,out:&mut[u8])->Result<usize,Error>{
+    let total=if melodic{MELODY_SAMPLES}else{SAMPLES};
+    let note_len=if melodic{2400}else{SAMPLES};
+    if !(200..=1500).contains(&freq)||volume>100||start>total||out.len()%4!=0{return Err(Error::InvalidInput)}
+    let n=(total-start).min(out.len()/4);
+    for j in 0..n{
+        let i=(start+j)%note_len;let note=(start+j)/note_len;
+        let hz=if melodic{[freq,freq*5/4,freq*3/2][note]}else{freq};
+        let p=(i as u32*hz)%24000;
+        let triangle=if p<12000{p as i32*4-24000}else{72000-p as i32*4};
+        let env=i.min(note_len-1-i).min(120) as i32;
+        let v=(triangle*i32::from(volume)/100*env/120*9000/24000) as i16;
+        let b=v.to_le_bytes();out[j*4..j*4+4].copy_from_slice(&[b[0],b[1],b[0],b[1]]);
+    }
+    Ok(n)
+}
+#[cfg(test)]mod window_tests{
+    use super::*;
+    #[test]fn chunking_is_identical(){
+        let mut full=[0;MELODY_BYTES];melody(1047,50,&mut full).unwrap();
+        let mut offset=0;let mut buf=[0;1024];
+        while offset<MELODY_SAMPLES{let n=window(1047,50,true,offset,&mut buf).unwrap();assert_eq!(buf[..n*4],full[offset*4..(offset+n)*4]);offset+=n;}
+    }
+}

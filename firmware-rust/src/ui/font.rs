@@ -3,16 +3,16 @@ struct Glyph{ch:char,advance:u16,left:i32,top:i32,width:usize,height:usize,rows:
 include!(concat!(env!("OUT_DIR"),"/ui_font.rs"));
 fn find(ch:char,size:u16)->Option<&'static Glyph>{
     let list=if size==24{LARGE}else{SMALL};
-    list.iter().find(|g|g.ch==ch)
+    if size==24{list.iter().find(|g|g.ch==ch)}else{list.binary_search_by_key(&ch,|g|g.ch).ok().map(|i|&list[i])}
 }
 pub fn width(text:&str,size:u16)->u16{
-    text.chars().map(|ch|find(ch,size).map_or(size,|g|g.advance)).fold(0,u16::saturating_add)
+    text.chars().map(|ch|find(ch,size).or_else(||find('?',size)).map_or(size,|g|g.advance)).fold(0,u16::saturating_add)
 }
 pub fn pixel(text:&str,x:u16,y:u16,left:u16,top:u16,size:u16)->bool{
     if y<top||y>=top.saturating_add(size+3){return false;}
     let mut cursor=i32::from(left);
     for ch in text.chars(){
-        if let Some(g)=find(ch,size){
+        if let Some(g)=find(ch,size).or_else(||find('?',size)){
             let dx=i32::from(x)-cursor-g.left;
             let dy=i32::from(y)-i32::from(top)-g.top;
             if dx>=0&&dy>=0&&(dx as usize)<g.width&&(dy as usize)<g.height&&g.rows[dy as usize]&(1u32<<dx)!=0{return true;}
