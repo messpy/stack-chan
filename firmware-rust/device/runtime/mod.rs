@@ -49,6 +49,7 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
         clock_ready,volume:s.volume,speaker:s.speaker
     }})
 }
+pub fn ringing()->bool{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.timer.phase()==Phase::Ringing||s.alarm.phase()==stackchan_super_core::apps::alarm::Phase::Ringing})}
 pub fn open_clock(){
     let p=wall_clock::now().and_then(|(epoch,_)|stackchan_super_core::system::rtc::Parts::from_jst(epoch)).unwrap_or(stackchan_super_core::system::rtc::Parts::initial());
     critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.clock_parts=p;s.clock_field=0;s.clock_result=0;});
@@ -79,6 +80,7 @@ pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
             AlarmStop=>{s.alarm.stop_ring();if s.pending==Some(Sound::WallAlarm){s.pending=None;s.sound=SoundState::Idle;}},
             ClockAdjust(n)=>{let field=s.clock_field;s.clock_parts.adjust(field,n);s.clock_result=0;},
             ClockNext=>{s.clock_field=(s.clock_field+1)%5;s.clock_result=0;},
+            StopRinging=>{if s.timer.phase()==Phase::Ringing{s.timer.stop();}s.alarm.stop_ring();if matches!(s.pending,Some(Sound::Alarm|Sound::WallAlarm)){s.pending=None;s.sound=SoundState::Idle;}},
             ClockSave|IrSend|Head(_)=>{},
             Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
         }

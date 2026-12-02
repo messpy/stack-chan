@@ -2,14 +2,14 @@
 use crate::apps::{timer::controller::Phase,alarm::Phase as AlarmPhase};
 use super::{font,icons::{self,Icon},menu::{Screen,MenuAction,BG,SURFACE,TEXT,MUTED,DIVIDER,ACCENT}};
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Action{TimerPreset(u16),TimerAdjust(i16),TimerStart,TimerCancel,AlarmHour(i8),AlarmMinute(i8),AlarmRepeat,AlarmArm,AlarmCancel,AlarmStop,Volume(u8),IrSend,Head(crate::motion::Direction),ClockAdjust(i8),ClockNext,ClockSave}
+pub enum Action{TimerPreset(u16),TimerAdjust(i16),TimerStart,TimerCancel,AlarmHour(i8),AlarmMinute(i8),AlarmRepeat,AlarmArm,AlarmCancel,AlarmStop,Volume(u8),IrSend,Head(crate::motion::Direction),ClockAdjust(i8),ClockNext,ClockSave,StopRinging}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Draft{pub seconds:u16,pub hour:u8,pub minute:u8,pub daily:bool}
 impl Draft{pub const fn new()->Self{Self{seconds:180,hour:7,minute:0,daily:true}}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct View{pub clock_parts:crate::system::rtc::Parts,pub clock_field:u8,pub clock_result:u8,pub rtc_state:u8,pub ir_state:u8,pub ir_count:usize,pub head_state:u8,pub draft:Draft,pub phase:Phase,pub remaining:u32,pub alarm:AlarmPhase,pub armed_hour:u8,pub armed_minute:u8,pub armed_daily:bool,pub clock_ready:bool,pub volume:u8,pub speaker:bool}
 impl Default for View{fn default()->Self{Self{clock_parts:crate::system::rtc::Parts::initial(),clock_field:0,clock_result:0,rtc_state:0,ir_state:0,ir_count:0,head_state:0,draft:Draft::new(),phase:Phase::Idle,remaining:0,alarm:AlarmPhase::Idle,armed_hour:7,armed_minute:0,armed_daily:true,clock_ready:false,volume:30,speaker:false}}}
-pub fn is_local(s:Screen)->bool{matches!(s,Screen::Timer|Screen::Alarm|Screen::Reservations|Screen::Settings|Screen::Volume|Screen::Ir|Screen::Head|Screen::ClockSetup)}
+pub fn is_local(s:Screen)->bool{matches!(s,Screen::Timer|Screen::Alarm|Screen::Reservations|Screen::Settings|Screen::Volume|Screen::Ir|Screen::Head|Screen::ClockSetup|Screen::Ringing)}
 #[derive(Clone,Copy)]
 struct Button{x:u16,y:u16,w:u16,h:u16,label:&'static str,action:MenuAction}
 const fn b(x:u16,y:u16,w:u16,h:u16,label:&'static str,action:MenuAction)->Button{Button{x,y,w,h,label,action}}
@@ -27,12 +27,13 @@ const SETTINGS:&[Button]=&[b(0,40,320,44,"Wi-Fi設定",Navigate(Screen::Wifi)),b
 const IR:&[Button]=&[b(8,170,304,30,"試送信",Local(IrSend)),b(8,206,304,30,"スマホで設定",Navigate(Screen::Wifi))];
 const HEAD:&[Button]=&[b(112,65,96,40,"上",Local(Head(crate::motion::Direction::Up))),b(8,113,96,40,"左",Local(Head(crate::motion::Direction::Left))),b(112,113,96,40,"中央",Local(Head(crate::motion::Direction::Center))),b(216,113,96,40,"右",Local(Head(crate::motion::Direction::Right))),b(112,161,96,40,"下",Local(Head(crate::motion::Direction::Down)))];
 const CLOCK:&[Button]=&[b(8,114,92,38,"-",Local(ClockAdjust(-1))),b(114,114,92,38,"項目を切替",Local(ClockNext)),b(220,114,92,38,"+",Local(ClockAdjust(1))),b(8,164,304,42,"この日時を保存",Local(ClockSave))];
-fn buttons(s:Screen)->&'static[Button]{match s{Screen::Timer=>TIMER,Screen::Alarm=>ALARM,Screen::Reservations=>LIST,Screen::Settings=>SETTINGS,Screen::Ir=>IR,Screen::Head=>HEAD,Screen::ClockSetup=>CLOCK,_=>&[]}}
+const RINGING:&[Button]=&[b(12,122,296,104,"停止",Local(StopRinging))];
+fn buttons(s:Screen)->&'static[Button]{match s{Screen::Timer=>TIMER,Screen::Alarm=>ALARM,Screen::Reservations=>LIST,Screen::Settings=>SETTINGS,Screen::Ir=>IR,Screen::Head=>HEAD,Screen::ClockSetup=>CLOCK,Screen::Ringing=>RINGING,_=>&[]}}
 fn contains(b:Button,x:u16,y:u16)->bool{x>=b.x&&x<b.x+b.w&&y>=b.y&&y<b.y+b.h}
 pub fn volume_hit(x:u16)->Option<MenuAction>{Some(Local(Volume(((u32::from(x.clamp(24,296)-24)*100+136)/272) as u8)))}
 pub fn hit(s:Screen,x:u16,y:u16)->Option<MenuAction>{
     if x>=320||y>=240||!is_local(s){return None;}
-    if y<if matches!(s,Screen::Settings|Screen::Volume){40}else{44}&&x<44{return Some(Navigate(if s==Screen::Volume{Screen::Settings}else{Screen::Face}));}
+    if s!=Screen::Ringing&&y<if matches!(s,Screen::Settings|Screen::Volume){40}else{44}&&x<44{return Some(Navigate(if s==Screen::Volume{Screen::Settings}else{Screen::Face}));}
     if s==Screen::Volume&&(98..150).contains(&y){return volume_hit(x);}
     buttons(s).iter().find(|b|contains(**b,x,y)).map(|b|b.action)
 }
@@ -45,8 +46,8 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     let dark=matches!(s,Screen::Settings|Screen::Volume);
     let bar=if dark{40}else{44};
     if y<bar{
-        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",_=>"音量"};
-        return Some(if icons::pixel(Icon::Back,i32::from(x)-22,i32::from(y)-22)==Some(true)||font::pixel(title,x,y,48,14,12){TEXT}else{SURFACE});
+        let title=match s{Screen::Timer=>"タイマー",Screen::Alarm=>"アラーム",Screen::Reservations=>"アラーム・タイマー",Screen::Settings=>"設定",Screen::Ir=>"赤外線リモコン",Screen::Head=>"サーボ",Screen::ClockSetup=>"本体の時計（日本時間）",Screen::Ringing=>"アラーム",_=>"音量"};
+        return Some(if (s!=Screen::Ringing&&icons::pixel(Icon::Back,i32::from(x)-22,i32::from(y)-22)==Some(true))||font::pixel(title,x,y,48,14,12){TEXT}else{SURFACE});
     }
     for &b in buttons(s){
         if !contains(b,x,y){continue;}
@@ -60,7 +61,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
             Local(AlarmArm)=>(if v.alarm!=AlarmPhase::Idle{"登録済み"}else{"登録"},v.clock_ready&&v.alarm==AlarmPhase::Idle),
             _=>(b.label,true),
         };
-        let bg=if !enabled{0x60666c}else if s==Screen::Alarm||s==Screen::Reservations{0x236a5a}else{SURFACE};
+        let bg=if !enabled{0x60666c}else if s==Screen::Ringing{0xc12d3c}else if s==Screen::Alarm||s==Screen::Reservations{0x236a5a}else{SURFACE};
         return Some(if centered(label,x,y,b.x+b.w/2,b.y+(b.h-12)/2,12){TEXT}else{bg});
     }
     let mut clock=[b'-',b'-',b':',b'-',b'-'];
@@ -86,6 +87,10 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
           || (active(v)&&font::pixel(core::str::from_utf8(&t).unwrap_or("--:--"),x,y,160,52,12))
           ||font::pixel(if v.alarm==AlarmPhase::Idle{"アラーム なし"}else if v.armed_daily{"アラーム 毎日"}else{"アラーム 1回"},x,y,10,78,12)
           ||(v.alarm!=AlarmPhase::Idle&&font::pixel(core::str::from_utf8(&a).unwrap_or("--:--"),x,y,160,78,12)){return Some(0);}
+    }
+    if s==Screen::Ringing{
+        let note=if v.phase==Phase::Ringing&&v.alarm==AlarmPhase::Ringing{"アラーム・タイマー終了"}else if v.phase==Phase::Ringing{"タイマー終了"}else{"アラーム"};
+        return Some(if centered(note,x,y,160,70,12){0}else{0xfff4e6});
     }
     if s==Screen::ClockSetup{
         let bytes=v.clock_parts.bytes();

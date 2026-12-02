@@ -108,6 +108,7 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut qr_window=QrWindow::default();
     let mut qr_dirty = false;
     let mut menu_drawn=None;
+    let mut ring_previous:Option<Screen>=None;
     let mut frames = 0u32;
     let mut window_frames = 0u32;
     let mut window_draw_ms = 0u64;
@@ -116,10 +117,13 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut report_at = started.saturating_add(30_000);
     loop {
         let now = Instant::now().as_millis();
+        let ringing=crate::runtime::ringing();
+        if ringing&&ring_previous.is_none(){ring_previous=Some(requested_screen());navigate(Screen::Ringing);}
+        else if !ringing{if let Some(previous_screen)=ring_previous.take(){navigate(previous_screen);}}
         let ap = control::state() == control::State::Ap;
         let toggle=QR_TOGGLE.swap(false,Ordering::Relaxed);
         // Complete the first face frame before presenting the setup overlay.
-        let mut wanted=qr_window.observe(now,ap&&frames>0,toggle);
+        let mut wanted=qr_window.observe(now,ap&&frames>0&&!ringing,toggle);
         if wanted&&requested_screen()!=Screen::Face {navigate(Screen::Face);}
         if wanted&&!qr_dirty {
             if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {

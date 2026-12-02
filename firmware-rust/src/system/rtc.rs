@@ -46,7 +46,7 @@ impl Parts{
         Some(Self{year:(2000+decimal(b[6])?) as u16,month:decimal(b[5])? as u8,day:decimal(b[3])? as u8,hour:decimal(b[2])? as u8,minute:decimal(b[1])? as u8})
     }
     pub fn to_jst_epoch(self)->Option<u64>{
-        if !(2024..=2099).contains(&self.year){return None;}
+        if !(2024..=2099).contains(&self.year)||!(1..=12).contains(&self.month)||self.day==0||u32::from(self.day)>days(self.year.into(),self.month.into())||self.hour>23||self.minute>59{return None;}
         let b=[0,bcd(self.minute as u32),bcd(self.hour as u32),bcd(self.day as u32),0,bcd(self.month as u32),bcd((self.year-2000) as u32)];
         let e=decode(0,b)?.checked_sub(32400)?;
         valid_epoch(e).then_some(e)

@@ -70,3 +70,6 @@ Native BM8563 UTC BCD calendar read at boot and write only after explicit authen
 
 ## Manual offline clock
 Original archive-local-clock UI from archive-offline.js: year/month/day/hour/minute selection, +/- and save. Calendar clamps invalid day when month/year changes. Saves JST to UTC RTC via existing queue and displays pending/success/failure only after readback. Shortcut added to launcher and Drawer (original nests the clock in the offline app). RTC Web status now reflects verified storage, and API date validation uses RTC supported range. Fix missing MUTED import from previous host CI. No full offline-app voice behavior, timezone persistence, flash settings commit, or physical validation.
+
+## Ringing screen and glyph regression
+Original archive-alarm-ringing red stop button appears on timer/alarm ringing and restores the previous screen after dismissal or automatic timeout. While ringing it takes precedence over QR; STOP cancels both active sounds but retains the next daily alarm. A DMA tone already in progress is not cancelled. Generate glyph coverage from the UI sources automatically. This does not implement a multi-reservation scheduler, flash persistence, full UI parity or hardware acceptance.
