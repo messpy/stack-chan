@@ -47,3 +47,27 @@ pub fn reached(actual:Target,wanted:Target)->bool{
         assert_eq!(direction("unknown"),None);
     }
 }
+
+pub const JOG_STEP:u16=20;
+/// Each explicit request moves just one axis by at most JOG_STEP.
+pub fn jog(from:Target,d:Direction)->Option<Target>{
+    if !in_bounds(from){return None;}
+    let to=match d{
+        Direction::Left=>Target{pan:from.pan.saturating_add(JOG_STEP).min(PAN_MAX),..from},
+        Direction::Right=>Target{pan:from.pan.saturating_sub(JOG_STEP).max(PAN_MIN),..from},
+        Direction::Up=>Target{tilt:from.tilt.saturating_add(JOG_STEP).min(TILT_MAX),..from},
+        Direction::Down=>Target{tilt:from.tilt.saturating_sub(JOG_STEP).max(TILT_MIN),..from},
+        Direction::Center=>return None,
+    };
+    allowed_move(from,to).then_some(to)
+}
+#[cfg(test)]mod jog_tests{
+    use super::*;
+    #[test]fn jog_one_axis_and_clamps(){
+        let p=Target{pan:865,tilt:665};
+        assert_eq!(jog(p,Direction::Left),Some(Target{pan:869,tilt:665}));
+        assert_eq!(jog(p,Direction::Up),Some(Target{pan:865,tilt:685}));
+        assert_eq!(jog(Target{pan:0,tilt:665},Direction::Right),None);
+        assert_eq!(jog(p,Direction::Center),None);
+    }
+}
