@@ -24,6 +24,13 @@ pub fn pixel(text:&str,x:u16,y:u16,left:u16,top:u16,size:u16)->bool{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn ui_source_glyph_coverage(){
+        for source in [include_str!("menu.rs"),include_str!("drawer.rs"),include_str!("local_apps.rs")]{
+            for ch in source.chars().filter(|c| !c.is_ascii()){
+                assert!(find(ch,12).is_some(),"missing UI glyph {ch}");
+            }
+        }
+    }
     #[test]fn japanese_and_clock(){
         for ch in "Wi-Fi設定ミニアプリタイマー開始・停止QRコード".chars(){assert!(find(ch,12).is_some(),"{ch}");}
         assert!(width("12:34",24)>0);

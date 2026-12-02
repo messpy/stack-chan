@@ -99,7 +99,8 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     if s==Screen::Volume{
         let n=v.volume.min(100);let bytes=[b'0'+n/100,b'0'+n/10%10,b'0'+n%10,b'%'];
         let t=core::str::from_utf8(&bytes).unwrap_or("000%");
-        if font::pixel("音量:",x,y,16,62,12)||font::pixel(t.trim_start_matches('0'),x,y,80,62,12){return Some(TEXT);}
+        let t=if n==0{"0%"}else{t.trim_start_matches('0')};
+        if font::pixel("音量:",x,y,16,62,12)||font::pixel(t,x,y,80,62,12){return Some(TEXT);}
         let knob=24+u16::from(n)*272/100;
         if (113..135).contains(&y)&&x.abs_diff(knob)<=7{return Some(if v.speaker{ACCENT}else{MUTED});}
         if (122..126).contains(&y)&&(24..296).contains(&x){return Some(if x<=knob&&v.speaker{ACCENT}else{DIVIDER});}
@@ -107,7 +108,7 @@ pub fn pixel(s:Screen,x:u16,y:u16,v:View)->Option<u32>{
     }
     Some(if dark{BG}else{TEXT})
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn original_timer_bounds(){
+#[cfg(test)]mod tests{use super::*;#[test]fn timer_full_range(){assert_eq!(timer_digits(7200),*b"120:00");assert_eq!(timer_digits(10),*b" 00:10");}#[test]fn original_timer_bounds(){
  assert_eq!(hit(Screen::Timer,8,94),Some(Local(TimerPreset(10))));
  assert_eq!(hit(Screen::Timer,8,93),None);
  assert_eq!(hit(Screen::Timer,310,233),Some(Navigate(Screen::Reservations)));
