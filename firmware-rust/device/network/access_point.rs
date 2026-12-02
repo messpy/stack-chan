@@ -4,9 +4,9 @@ use embassy_net::{Config, Ipv4Cidr, StackResources, StaticConfigV4};
 use embassy_time::{Duration,Timer};
 use esp_radio::wifi::{self, Interface, WifiController, ap::AccessPointConfig};
 use log::{info,warn};
-use super::{config,dhcp,RESOURCES};
+use super::{config,dhcp};
 
-pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:Interface<'static>,seed:u64) {
+pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) {
     let cfg = wifi::Config::AccessPoint(
         AccessPointConfig::default().with_ssid(config::SSID)
             .with_password(config::PASSWORD.into())
@@ -19,7 +19,7 @@ pub async fn run(spawner:Spawner, mut controller:WifiController<'static>, iface:
         gateway:None,
         dns_servers:Default::default(),
     });
-    let (stack,mut task)=embassy_net::new(iface,net,RESOURCES.init(StackResources::new()),seed);
+    let (stack,mut task)=embassy_net::new(iface,net,resources,seed);
     let _ = spawner;
     let services=async {
         if config::WEB_TOKEN.is_empty(){
