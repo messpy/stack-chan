@@ -18,13 +18,16 @@ struct State{jobs:Scheduler,sounds:Sounds,selected:Option<u32>,clock_parts:stack
 static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{jobs:Scheduler::new(),sounds:Sounds::new(),selected:None,clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
 fn now()->u64{Instant::now().as_millis()}
 pub fn init(speaker:bool,touch:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=speaker;s.touch=touch;s.sound=if speaker{SoundState::Idle}else{SoundState::Unavailable};});}
-pub fn start_timer(seconds:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.timer(now(),seconds)?;s.selected=Some(id);Ok(())})}
-pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{let epoch=epoch_ms().ok_or(Error::InvalidInput)?;critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.alarm(epoch,hour,minute,daily)?;s.selected=Some(id);Ok(())})}
+pub fn start_timer(seconds:u32)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.timer(now(),seconds)?;s.selected=Some(id);Ok(())})}
+pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}let epoch=epoch_ms().ok_or(Error::InvalidInput)?;critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.alarm(epoch,hour,minute,daily)?;s.selected=Some(id);Ok(())})}
 fn clear_pending(s:&mut State){if matches!(s.pending,Some(Sound::Reminder(..))){s.pending=None;s.sound=SoundState::Idle;}}
 pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if matches!(s.pending,Some(Sound::Reminder(Kind::Timer,_))){clear_pending(&mut s);}});}
 fn toggle_timer(){if matches!(status().phase,Phase::Running|Phase::Ringing){stop_timer()}else{let _=start_timer(180);}}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
+pub fn save_safe()->bool{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()})}
+pub fn settings_snapshot()->(u8,Sounds,[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();(s.volume,s.sounds,s.jobs.saved_alarms())})}
+pub fn restore_alarms(alarms:[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){let epoch=epoch_ms();critical_section::with(|cs|STATE.borrow(cs).borrow_mut().jobs.restore_alarms(alarms,epoch));}
 pub fn restore_sounds(sounds:Sounds){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds=sounds);}
 pub fn reminder_sounds()->Sounds{critical_section::with(|cs|STATE.borrow(cs).borrow().sounds)}
 pub fn set_reminder_sound(kind:Option<Kind>,tone:Tone){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds.select(kind,tone));}
@@ -55,10 +58,11 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     let rtc_state=wall_clock::rtc_state();
     let (ir_state,ir_count)=ir::status();
     let (head_state,_)=head::status();
+    let storage_state=if !crate::storage::request::available(){0}else{match crate::storage::request::status(){crate::storage::request::Status::Idle=>1,crate::storage::request::Status::Pending=>2,crate::storage::request::Status::Saving=>3,crate::storage::request::Status::Saved=>4,crate::storage::request::Status::Failed=>5}};
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();let t=s.jobs.first(Kind::Timer,now());let a=s.jobs.first(Kind::Alarm,now());let selected=s.jobs.rows(now()).into_iter().flatten().find(|r|Some(r.id)==s.selected);View{
         clock_parts:s.clock_parts,clock_field:s.clock_field,clock_result:s.clock_result,rtc_state,ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:t.map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running}),remaining:t.map_or(0,|r|r.remaining),alarm:a.map_or(AlarmPhase::Idle,|r|if r.ringing{AlarmPhase::Ringing}else{AlarmPhase::Armed}),
         armed_hour:a.map_or(7,|r|r.hour),armed_minute:a.map_or(0,|r|r.minute),armed_daily:a.is_some_and(|r|r.daily),selected,count:s.jobs.count() as u8,sounds:s.sounds,
-        clock_ready,volume:s.volume,speaker:s.speaker
+        clock_ready,volume:s.volume,speaker:s.speaker,storage_state
     }})
 }
 pub fn ringing()->bool{critical_section::with(|cs|{STATE.borrow(cs).borrow().jobs.ringing()})}
@@ -68,6 +72,8 @@ pub fn open_clock(){
 }
 pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
     use stackchan_super_core::ui::local_apps::Action::*;
+    if action==SaveSettings{let result=crate::storage::request::request_commit(false);log::info!("[storage] local_request={}",result.is_ok());return;}
+    if crate::storage::request::commit_requested(){return;}
     let epoch=epoch_ms();
     if action==ClockSave{
         let parts=critical_section::with(|cs|STATE.borrow(cs).borrow().clock_parts);
@@ -96,7 +102,7 @@ pub fn local_action(action:stackchan_super_core::ui::local_apps::Action){
             ReminderTone(kind,tone)=>s.sounds.select(kind,tone),
             ClockAdjust(n)=>{let field=s.clock_field;s.clock_parts.adjust(field,n);s.clock_result=0;},
             ClockNext=>{s.clock_field=(s.clock_field+1)%5;s.clock_result=0;},
-            ClockSave|IrSend|Head(_)=>{},
+            ClockSave|SaveSettings|IrSend|Head(_)=>{},
             Volume(v)=>{if s.speaker{s.volume=v.min(100);if s.pending.is_none()&&s.sound!=SoundState::Playing{s.pending=Some(Sound::Test);s.sound=SoundState::Queued;}}},
         }
     });
