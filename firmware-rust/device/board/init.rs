@@ -1,6 +1,6 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
 pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
-    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
     info!("[startup] component=boot state=begin profile=local");
@@ -11,6 +11,24 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     let bus = init_i2c_bus(peripherals.I2C0, peripherals.GPIO12, peripherals.GPIO11);
     let aw = init_power(bus);
     info!("[startup] component=power state=done");
+    // Probe the SD slot before constructing the exclusive LCD SPI/DMA owner.
+    // Keep SD CS high for the remainder of the boot. GPIO35 is SD MISO and LCD DC;
+    // both CS lines must be high before changing its direction.
+    static SD_SELECT:StaticCell<Output<'static>>=StaticCell::new();
+    let sd_cs=SD_SELECT.init(Output::new(peripherals.GPIO4,Level::High,OutputConfig::default()));
+    {
+        let _lcd_cs=Output::new(peripherals.GPIO3.reborrow(),Level::High,OutputConfig::default());
+        match Spi::new(peripherals.SPI2.reborrow(),SpiConfig::default()
+            .with_frequency(Rate::from_hz(400_000)).with_mode(SpiMode::_0)){
+            Ok(spi)=>{
+                let spi=spi.with_sck(peripherals.GPIO36.reborrow())
+                    .with_mosi(peripherals.GPIO37.reborrow()).with_miso(peripherals.GPIO35.reborrow());
+                crate::storage::sd::probe(spi,&mut *sd_cs,Delay::new());
+            },
+            Err(_)=>warn!("[sd] state=unavailable reason=spi_init"),
+        }
+    }
+    sd_cs.set_high();
     // No flash access. Servo power only in an explicitly opted-in build.
     let display = init_display(peripherals.SPI2, peripherals.DMA_CH1, peripherals.GPIO36,
         peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay);
