@@ -70,7 +70,11 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
     let _ = spawner;
     // Keep controller ownership in this task instead of transferring it to a detached task.
     use embassy_futures::select::{select3,Either3};
-    let outcome=select3(link(controller),embassy_futures::join::join(task.run(),observe(stack)),super::control::wait()).await;
+    let outcome=select3(link(controller),embassy_futures::join::join(task.run(),observe(stack)),async {
+        loop {
+            if super::control::wait().await == super::control::Request::StartAp { break super::control::Request::StartAp; }
+        }
+    }).await;
     match outcome {
         Either3::First(_) => warn!("[wifi] state=transition_requested reason=association_failed"),
         Either3::Third(super::control::Request::StartAp) => info!("[wifi] state=transition_requested target=ap"),
