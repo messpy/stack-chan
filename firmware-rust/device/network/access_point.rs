@@ -5,14 +5,14 @@ use esp_radio::wifi::{self, Interface, WifiController, ap::AccessPointConfig};
 use log::{info,warn};
 use super::{config,dhcp};
 
-pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) {
+pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface:Interface<'static>,seed:u64, resources:&mut StackResources<3>) -> bool {
     let cfg = wifi::Config::AccessPoint(
         AccessPointConfig::default().with_ssid(config::SSID)
             .with_password(config::PASSWORD.into())
             .with_auth_method(wifi::AuthenticationMethod::Wpa2Personal)
             .with_channel(6).with_max_connections(1),
     );
-    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=ap state=failed reason=config"); return; }
+    if controller.set_config(&cfg).is_err() { warn!("[wifi] mode=ap state=failed reason=config"); return false; }
     let net = Config::ipv4_static(StaticConfigV4 {
         address:Ipv4Cidr::new(dhcp::AP_ADDR,24),
         gateway:None,
@@ -37,5 +37,7 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
     // Stop the radio only after DHCP, HTTP and runner futures have been dropped.
     if controller.stop_async().await.is_err() {
         warn!("[wifi] mode=ap state=failed reason=radio_stop");
+        return false;
     }
+    true
 }
