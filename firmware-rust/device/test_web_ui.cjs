@@ -16,6 +16,8 @@ function browser(){
     TextEncoder,AbortSignal,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
       calls.push([url,options]);
       let data={};
+      if(url==="/api/reminders")data={items:[{id:1,kind:"timer",remaining:20}],capacity:8,persistent:false};
+      if(url==="/api/reminders/sounds")data={timer:2,alarm:1,persistent:false};
       if(url==="/api/ai/text")data={provider:"offline",generative:false,handled:true,reply:"こんにちは。"};
       if(url==="/api/ai/status")data={provider:"offline",generative:false};
       if(url==="/api/wifi/stage")data={available:true,state:pending?"pending":"idle",flash_commit_enabled:false};
@@ -124,4 +126,16 @@ test("offline conversation requires authentication and sends one bounded request
   await elements.get("aiCheck").click();
   assert.equal(calls[1][0],"/api/ai/status");
   assert.match(elements.get("aiStatus").textContent,/クラウド未接続/);
+});
+
+test("shared reminders and sound selection use authenticated endpoints",async()=>{
+  const {elements,calls,ctx}=browser();
+  vm.runInContext('authenticated=true;token="0123456789abcdef0123456789abcdef";controls()',ctx);
+  elements.get("alarmTime").value="07:30";elements.get("alarmDaily").checked=true;
+  await elements.get("alarmAdd").click();
+  assert.equal(calls[0][0],"/api/reminders/alarm/7/30/daily");
+  assert.match(elements.get("reminderList").textContent,/#1/);
+  elements.get("toneTarget").value="both";elements.get("toneChoice").value="2";
+  await elements.get("toneApply").click();
+  assert.equal(calls[2][0],"/api/reminders/sound/both/2");
 });
