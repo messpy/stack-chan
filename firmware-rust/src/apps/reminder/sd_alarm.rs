@@ -41,9 +41,20 @@ impl Config{
         let mut buf=[0;MAX_PATH];buf[..path.len()].copy_from_slice(path.as_bytes());
         Ok(Self{schedule,path:buf,len:path.len() as u8,name})
     }
+    pub fn encode(&self,out:&mut [u8;300])->Result<usize,Error>{
+        use core::fmt::Write;
+        struct Writer<'a>{out:&'a mut[u8],n:usize}
+        impl Write for Writer<'_>{fn write_str(&mut self,s:&str)->core::fmt::Result{let end=self.n+s.len();if end>self.out.len(){return Err(core::fmt::Error)}self.out[self.n..end].copy_from_slice(s.as_bytes());self.n=end;Ok(())}}
+        let mut w=Writer{out,n:0};
+        match self.schedule{Schedule::Once(d)=>write!(w,"once {}\n",d/1000),Schedule::Daily(h,m)=>write!(w,"daily {:02}:{:02}\n",h,m)}.map_err(|_|Error::InvalidInput)?;
+        write!(w,"{}\n",self.path()).map_err(|_|Error::InvalidInput)?;Ok(w.n)
+    }
     pub fn path(&self)->&str{core::str::from_utf8(&self.path[..self.len as usize]).unwrap_or("")}
     pub fn clock(&self)->(u8,u8){match self.schedule{Schedule::Once(d)=>japanese_clock(d).unwrap_or((0,0)),Schedule::Daily(h,m)=>(h,m)}}
 }
+/// Flash setting overrides the optional legacy SD manifest only if explicitly set.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Setting{Manifest,Disabled,Configured(Config)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Planner{schedule:Schedule,due:Option<i64>,initialized:bool}
 impl Planner{
