@@ -11,7 +11,7 @@ pub fn start() -> ! {
     let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera) = board::initialize();
     let (store, settings) = crate::storage::restore(flash);
     runtime::init(speaker.is_some(),touch.is_some());
-    let _ = runtime::set_volume(settings.volume);
+    runtime::restore_volume(settings.volume);
     runtime::restore_sounds(settings.sounds);
     runtime::restore_alarms(settings.alarms);
     info!("[startup] component=display state=done");
