@@ -1,0 +1,79 @@
+//! Transport-independent on-device feature API.
+//! HTTP authenticates first; local UI and future AI tools call the same operations.
+//! No HTTP, Wi-Fi or SD dependency for offline operations.
+use core::fmt::Write as _;
+use stackchan_super_core::{Error,face::Emotion,motion::Direction,apps::reminder::{Kind,Tone},storage::StorageError};
+use crate::{runtime,face,storage};
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Command {
+    Expression(Emotion), TimerStart(u32), TimerStop, AlarmAdd(u8,u8,bool),
+    AlarmCancelAll, ReminderCancel(u32), StopRinging, ReminderTone(Option<Kind>,Tone),
+    Volume(u8), TestSound, Head(Direction), HeadJog(Direction),
+    IrLearn, IrSend, IrClear, MicRecord, MicClear,
+    AudioBegin(usize), AudioPlay, AudioStop, ClockSync(u64,i16), ToggleAp,
+}
+fn ready()->Result<(),Error>{
+    if storage::request::commit_requested(){Err(Error::Busy)}else{Ok(())}
+}
+pub fn execute(cmd:Command)->Result<(),Error>{
+    ready()?;
+    match cmd{
+        Command::Expression(e)=>{face::request_expression(e);Ok(())},
+        Command::TimerStart(n)=>runtime::start_timer(n),
+        Command::TimerStop=>{runtime::stop_timer();Ok(())},
+        Command::AlarmAdd(h,m,d)=>runtime::start_alarm(h,m,d),
+        Command::AlarmCancelAll=>{runtime::cancel_alarms();Ok(())},
+        Command::ReminderCancel(id)=>runtime::cancel_reminder(id),
+        Command::StopRinging=>{runtime::stop_ringing();Ok(())},
+        Command::ReminderTone(k,t)=>{runtime::set_reminder_sound(k,t);Ok(())},
+        Command::Volume(v)=>runtime::set_volume(v),
+        Command::TestSound=>runtime::request_sound(),
+        Command::Head(d)=>runtime::head::request(d),
+        Command::HeadJog(d)=>runtime::head::request_jog(d),
+        Command::IrLearn=>runtime::ir::learn(),
+        Command::IrSend=>runtime::ir::send(),
+        Command::IrClear=>runtime::ir::clear(),
+        Command::MicRecord=>runtime::mic::request(),
+        Command::MicClear=>runtime::mic::clear(),
+        Command::AudioBegin(n)=>runtime::sound::clip_begin(n),
+        Command::AudioPlay=>runtime::sound::clip_play(),
+        Command::AudioStop=>{runtime::sound::clip_stop();Ok(())},
+        Command::ClockSync(epoch,offset)=>{
+            if !stackchan_super_core::system::rtc::valid_epoch(epoch)||!(-720..=840).contains(&offset){return Err(Error::InvalidInput);}
+            runtime::wall_clock::sync(epoch,offset);Ok(())
+        },
+        Command::ToggleAp=>match crate::network::control::toggle_ap(){
+            crate::network::control::Outcome::Accepted=>Ok(()),
+            crate::network::control::Outcome::Busy=>Err(Error::Busy),
+            _=>Err(Error::Unsupported),
+        },
+    }
+}
+pub fn audio_chunk(offset:usize,bytes:&[u8])->Result<(),Error>{ready()?;runtime::sound::clip_chunk(offset,bytes)}
+pub async fn capture()->Result<alloc::vec::Vec<u8>,Error>{ready()?;let ticket=runtime::camera::request()?;ticket.wait().await}
+pub fn stage_wifi(body:&str,remove:bool)->Result<(),StorageError>{storage::request::stage_wifi(body,remove)}
+pub fn save_settings(wifi_consent:bool)->Result<(),StorageError>{storage::request::request_commit(wifi_consent)}
+pub fn cancel_settings()->Result<(),StorageError>{storage::request::cancel()}
+pub fn reminders()->[Option<stackchan_super_core::apps::reminder::Row>;stackchan_super_core::apps::reminder::CAPACITY]{runtime::reminder_rows()}
+pub fn reminder_sounds()->stackchan_super_core::apps::reminder::Sounds{runtime::reminder_sounds()}
+pub fn status()->runtime::Status{runtime::status()}
+
+pub struct Answer{pub handled:bool,pub reply:heapless::String<256>}
+/// Actual local answer; future generative providers belong here, not in HTTP.
+pub fn prompt(text:&str)->Result<Answer,Error>{
+    use stackchan_super_core::ai::{local_intent,Intent};
+    ready()?;
+    let mut reply=heapless::String::<256>::new();
+    let mut handled=true;
+    match local_intent(text)?{
+        Intent::Hello=>reply.push_str("こんにちは。スタックチャンです。").map_err(|_|Error::Overflow)?,
+        Intent::Time=>if let Some((epoch,offset))=runtime::wall_clock::now(){
+            let minutes=(epoch as i64/60+i64::from(offset)).rem_euclid(1440);
+            write!(reply,"現在の時刻は{:02}:{:02}です。",minutes/60,minutes%60).map_err(|_|Error::Overflow)?;
+        }else{reply.push_str("時計が未設定です。").map_err(|_|Error::Overflow)?;},
+        Intent::Status=>{let s=status();write!(reply,"タイマー: {:?}、残り{}秒、音量{}。",s.phase,s.remaining,s.volume).map_err(|_|Error::Overflow)?;},
+        Intent::Stop=>{execute(Command::TimerStop)?;execute(Command::StopRinging)?;reply.push_str("タイマーと鳴動中のアラームの停止処理を行いました。").map_err(|_|Error::Overflow)?;},
+        Intent::Unknown=>{handled=false;reply.push_str("オフライン定型応答では回答できません。生成AIは未接続です。").map_err(|_|Error::Overflow)?;},
+    }
+    Ok(Answer{handled,reply})
+}
