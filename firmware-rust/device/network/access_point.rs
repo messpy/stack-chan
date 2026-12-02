@@ -31,7 +31,7 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
     };
     let stop=async {
         loop {
-            if super::control::wait().await==super::control::Request::StopAp{return;}
+            if matches!(super::control::wait().await,super::control::Request::StopAp|super::control::Request::SaveSettings){return;}
         }
     };
     let outcome=embassy_futures::select::select3(task.run(),services,stop).await;
