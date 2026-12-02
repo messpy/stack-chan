@@ -157,6 +157,19 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             let _=write!(body,"{{\"state\":\"{:?}\",\"received\":{},\"expected\":{},\"persistent\":false}}",state,received,expected);
             reply(socket,"200 OK",json,&body).await;
         },
+        Ok(Route::SdAlarmStatus)=>{
+            let a=runtime::sd_alarm::status();let mut body=heapless::String::<512>::new();
+            let _=write!(body,"{{\"state\":\"{:?}\",\"media_valid\":{},\"daily\":{},\"producer_starvations\":{},\"persistent\":\"sd_manifest\",\"next_due_ms\":",a.phase,a.media_valid,a.daily,a.underruns);
+            if let Some(due)=a.due{let _=write!(body,"{}",due);}else{let _=body.push_str("null");}
+            let _=body.push_str(",\"filename\":");
+            if let Some(name)=a.name{
+                let _=body.push('"');
+                for ch in name.as_str().chars(){if ch=='"'||ch=='\\'{let _=body.push('\\');}let _=body.push(ch);}
+                let _=body.push('"');
+            }else{let _=body.push_str("null");}
+            let _=body.push('}');
+            reply(socket,"200 OK",json,&body).await;
+        },
         Ok(Route::ReminderList)=>{
             use stackchan_super_core::apps::reminder::Kind;
             let mut body=heapless::String::<1536>::new();

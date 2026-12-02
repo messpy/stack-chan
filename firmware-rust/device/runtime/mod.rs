@@ -58,6 +58,8 @@ pub fn request_sound()->Result<(),Error>{if crate::storage::request::commit_requ
     s.pending=Some(Sound::Test);s.sound=SoundState::Queued;Ok(())
 })}
 fn take_sound()->Option<(Sound,u8)>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let request=s.pending.take()?;if let Sound::Reminder(k,_)=request{if !s.jobs.first(k,now()).is_some_and(|r|r.ringing){s.sound=SoundState::Idle;return None;}}s.sound=SoundState::Playing;Some((request,s.volume))})}
+fn regular_ringing(kind:Kind)->bool{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.first(kind,now()).is_some_and(|r|r.ringing))}
+fn sound_unavailable(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=false;s.sound=SoundState::Failed;s.pending=None;});}
 fn sound_done(ok:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.sound=if ok{SoundState::Done}else{SoundState::Failed};});}
 fn epoch_ms()->Option<i64>{
     let (epoch,_)=wall_clock::now()?;
@@ -77,7 +79,7 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
     let storage_state=if !crate::storage::request::available(){0}else{match crate::storage::request::status(){crate::storage::request::Status::Idle=>1,crate::storage::request::Status::Pending=>2,crate::storage::request::Status::Saving=>3,crate::storage::request::Status::Saved=>4,crate::storage::request::Status::Failed=>5}};
     critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();let t=s.jobs.first(Kind::Timer,now());let a=s.jobs.first(Kind::Alarm,now());let selected=s.jobs.rows(now()).into_iter().flatten().find(|r|Some(r.id)==s.selected);View{
         clock_parts:s.clock_parts,clock_field:s.clock_field,clock_result:s.clock_result,rtc_state,ir_state:ir_state as u8,ir_count,head_state:head_state as u8,draft:s.draft,phase:t.map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running}),remaining:t.map_or(0,|r|r.remaining),alarm:if sd_ring{AlarmPhase::Ringing}else if sd_visible&&a.is_none(){AlarmPhase::Armed}else{a.map_or(AlarmPhase::Idle,|r|if r.ringing{AlarmPhase::Ringing}else{AlarmPhase::Armed})},
-        armed_hour:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(7,|t|t.0)}else{a.map_or(7,|r|r.hour)},armed_minute:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(0,|t|t.1)}else{a.map_or(0,|r|r.minute)},armed_daily:a.is_some_and(|r|r.daily),selected,count:s.jobs.count() as u8,sounds:s.sounds,
+        armed_hour:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(7,|t|t.0)}else{a.map_or(7,|r|r.hour)},armed_minute:if sd_ring||sd_visible&&a.is_none(){sd.time.map_or(0,|t|t.1)}else{a.map_or(0,|r|r.minute)},armed_daily:if sd_ring||sd_visible&&a.is_none(){sd.daily}else{a.is_some_and(|r|r.daily)},selected,count:s.jobs.count() as u8,sounds:s.sounds,
         clock_ready,ring_clock,sd_alarm_name:if sd_ring{sd.name}else{None},sd_alarm_fallback:sd.phase==sd_alarm::Phase::Fallback,volume:s.volume,speaker:s.speaker,storage_state,appearance
     }})
 }

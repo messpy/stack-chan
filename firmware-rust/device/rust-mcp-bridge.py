@@ -61,12 +61,13 @@ def integer(v,lo,hi):
 def tools_call(device,name,args):
     if not isinstance(args,dict):raise ValueError("arguments must be an object")
     allowed={
-        "clock_now":set(),"reminder_list":{"include_completed"},
+        "clock_now":set(),"sd_alarm_status":set(),"reminder_list":{"include_completed"},
         "timer_create":{"seconds","title"},"alarm_create":{"when","repeat","title"},
         "reminder_cancel":{"id"},"alarm_stop":set()
     }
     if name not in allowed or set(args)-allowed[name]:raise ValueError("unsupported tool or arguments")
     if name=="clock_now":return clock(device)
+    if name=="sd_alarm_status":return device.call("/api/sd-alarm")
     if name=="reminder_list":return rows(device)
     if name=="alarm_stop":
         device.call("/api/reminders/stop-ringing","POST")
@@ -116,6 +117,7 @@ def schema(properties,required=()):
 STR={"type":"string"}
 TOOLS=[
     {"name":"clock_now","description":"Read device clock","inputSchema":schema({})},
+    {"name":"sd_alarm_status","description":"Read persistent SD manifest alarm, actual filename, media validity and playback state; no write to SD","inputSchema":schema({})},
     {"name":"reminder_list","description":"List current RAM reservations (not history)","inputSchema":schema({"include_completed":{"type":"boolean"}})},
     {"name":"timer_create","description":"Create RAM timer 10..7200 seconds; title is not stored","inputSchema":schema({"seconds":{"type":"integer","minimum":10,"maximum":7200},"title":STR},["seconds"])},
     {"name":"alarm_create","description":"Create next JST occurrence, minute resolution; built-in tone only; title not stored","inputSchema":schema({"when":STR,"repeat":{"type":"string","enum":["once","daily"]},"title":STR},["when"])},

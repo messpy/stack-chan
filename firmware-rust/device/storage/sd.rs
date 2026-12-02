@@ -88,22 +88,22 @@ impl Service{
     /// Single owner, no await or lock across SPI. Refill one sector per call
     /// so the cooperative executor can service DMA and touch between calls.
     pub fn pump(&mut self,display:&mut DisplayTy){
-        let Some(gen)=sd_alarm::need_data()else{return};
-        if gen!=self.generation{
-            self.generation=gen;self.first=true;self.eof=false;
+        let Some(generation)=sd_alarm::need_data()else{return};
+        if generation!=self.generation{
+            self.generation=generation;self.first=true;self.eof=false;
             self.reader=self.volume.zip(self.file).and_then(|(v,f)|v.reader(f).ok());
         }
         if self.eof{return}
-        let (Some(card),Some(reader),Some(file))=(self.card.as_ref(),self.reader.as_mut(),self.file)else{sd_alarm::media_failed(gen);return};
+        let (Some(card),Some(reader),Some(file))=(self.card.as_ref(),self.reader.as_mut(),self.file)else{sd_alarm::media_failed(generation);return};
         let mut io=DeviceBlocks{display,cs:&mut *self.cs,card};let mut buf=[0;512];
         let result=reader.read(&mut io,&mut buf);
-        let Ok(n)=result else{sd_alarm::media_failed(gen);self.eof=true;return};
+        let Ok(n)=result else{sd_alarm::media_failed(generation);self.eof=true;return};
         let offset=if self.first{
             self.first=false;
-            if n<44||wav::stream_bytes(&buf[..44],file.size).is_err(){sd_alarm::media_failed(gen);self.eof=true;return}
+            if n<44||wav::stream_bytes(&buf[..44],file.size).is_err(){sd_alarm::media_failed(generation);self.eof=true;return}
             44
         }else{0};
         self.eof=reader.remaining()==0;
-        if !sd_alarm::feed(gen,&buf[offset..n],self.eof){self.eof=true;}
+        if !sd_alarm::feed(generation,&buf[offset..n],self.eof){self.eof=true;}
     }
 }

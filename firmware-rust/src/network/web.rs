@@ -7,7 +7,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Events(u32), JobCamera, JobPrompt, JobStatus(u32), JobAnswer(u32), JobFrame(u32), JobCancel(u32), JobRelease(u32), Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
+pub enum Route { Index, Css, Js, Capabilities, Status, AppearanceStatus, AppearanceSet(crate::power::idle::Appearance), Wake, WifiStatus, ApStart, ApStop, Health, Events(u32), JobCamera, JobPrompt, JobStatus(u32), JobAnswer(u32), JobFrame(u32), JobCancel(u32), JobRelease(u32), Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, SettingsSave(bool), CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, SdAlarmStatus, AlarmCancelAll, StopRinging, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone), AudioBegin(usize), AudioChunk(usize), AudioPlay, AudioStop, AudioStatus, HeadJog(crate::motion::Direction) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -159,6 +159,7 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
             }else{match rest{"play"=>Route::AudioPlay,"stop"=>Route::AudioStop,_=>return Err(Reject::NotFound)}}
         },
         ("GET","/api/reminders")=>Route::ReminderList,
+        ("GET","/api/sd-alarm")=>Route::SdAlarmStatus,
         ("GET","/api/reminders/sounds")=>Route::ReminderSounds,
         ("POST",p) if p.starts_with("/api/reminders/")=>{
             use crate::apps::reminder::{Kind,Tone};

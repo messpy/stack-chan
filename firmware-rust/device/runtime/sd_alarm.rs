@@ -11,18 +11,18 @@ const BUFFER_TIMEOUT:u64=3000;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Phase{Unconfigured,WaitingClock,Armed,Buffering,Playing,Draining,Fallback,Completed,Stopped,Expired}
 impl Phase{pub fn ringing(self)->bool{matches!(self,Self::Buffering|Self::Playing|Self::Draining|Self::Fallback)}}
-struct State{config:Option<Config>,planner:Option<Planner>,media_seconds:Option<u32>,phase:Phase,gen:u32,deadline:u64,fallback_sample:usize,ring:Ring<CAP>,eof:bool,cancelled:bool}
-static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{config:None,planner:None,media_seconds:None,phase:Phase::Unconfigured,gen:0,deadline:0,fallback_sample:0,ring:match Ring::new(){Ok(r)=>r,Err(_)=>panic!("invalid ring capacity")},eof:false,cancelled:false}));
+struct State{config:Option<Config>,planner:Option<Planner>,media_seconds:Option<u32>,phase:Phase,generation:u32,deadline:u64,fallback_sample:usize,ring:Ring<CAP>,eof:bool,cancelled:bool,last_underruns:u32}
+static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{config:None,planner:None,media_seconds:None,phase:Phase::Unconfigured,generation:0,deadline:0,fallback_sample:0,ring:match Ring::new(){Ok(r)=>r,Err(_)=>panic!("invalid ring capacity")},eof:false,cancelled:false,last_underruns:0}));
 fn now()->u64{Instant::now().as_millis()}
 fn fallback(s:&mut State,t:u64){s.ring.reset();s.phase=Phase::Fallback;s.deadline=t.saturating_add(30_000);s.fallback_sample=0;s.eof=true;}
 pub fn configure(config:Config,media_seconds:Option<u32>){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.config=Some(config);s.planner=Some(Planner::new(config.schedule));s.media_seconds=media_seconds;s.phase=Phase::WaitingClock;});}
 #[derive(Clone,Copy,Debug)]
-pub struct Status{pub phase:Phase,pub name:Option<Name>,pub time:Option<(u8,u8)>,pub due:Option<i64>,pub media_valid:bool,pub underruns:u32}
-pub fn status()->Status{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();Status{phase:s.phase,name:s.config.map(|c|c.name),time:s.config.map(|c|c.clock()),due:s.planner.and_then(|p|p.due()),media_valid:s.media_seconds.is_some(),underruns:s.ring.underruns()}})}
+pub struct Status{pub phase:Phase,pub name:Option<Name>,pub time:Option<(u8,u8)>,pub due:Option<i64>,pub media_valid:bool,pub daily:bool,pub underruns:u32}
+pub fn status()->Status{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();Status{phase:s.phase,name:s.config.map(|c|c.name),time:s.config.map(|c|c.clock()),due:s.planner.and_then(|p|p.due()),media_valid:s.media_seconds.is_some(),daily:s.config.is_some_and(|c|matches!(c.schedule,stackchan_super_core::apps::reminder::sd_alarm::Schedule::Daily(..))),underruns:s.last_underruns}})}
 pub fn ringing()->bool{critical_section::with(|cs|STATE.borrow(cs).borrow().phase.ringing())}
 pub fn stop(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if s.phase.ringing(){s.phase=Phase::Stopped;s.ring.reset();}})}
 /// Disarm the SD alarm until restart. The manifest is read-only by design.
-pub fn cancel(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.cancelled=true;s.planner=None;s.phase=Phase::Stopped;s.ring.reset();})}
+pub fn cancel(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if s.config.is_none(){return;}s.cancelled=true;s.planner=None;s.phase=Phase::Stopped;s.ring.reset();})}
 pub fn tick(epoch:Option<i64>){
     let t=now();let transition=critical_section::with(|cs|{
         let mut s=STATE.borrow(cs).borrow_mut();let before=s.phase;
@@ -30,7 +30,7 @@ pub fn tick(epoch:Option<i64>){
         if let Some(p)=s.planner.as_mut(){
             let due=p.tick(epoch);
             if due{
-                s.gen=s.gen.wrapping_add(1).max(1);s.ring.reset();s.eof=false;
+                s.generation=s.generation.wrapping_add(1).max(1);s.ring.reset();s.last_underruns=0;s.eof=false;
                 if s.media_seconds.is_some(){s.phase=Phase::Buffering;s.deadline=t.saturating_add(BUFFER_TIMEOUT);}
                 else{fallback(&mut s,t);}
             }else if matches!(s.phase,Phase::WaitingClock)&&epoch.is_some(){
@@ -43,13 +43,13 @@ pub fn tick(epoch:Option<i64>){
         }
         if before!=s.phase{Some(s.phase)}else{None}
     });
-    if let Some(p)=transition{log::info!("[sd-alarm] state={:?}",p);}
+    if let Some(p)=transition{log::info!("[sd-alarm] state={:?} producer_starvations={}",p,status().underruns);}
 }
-pub fn need_data()->Option<u32>{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();if matches!(s.phase,Phase::Buffering|Phase::Playing)&&!s.eof&&s.ring.free()>=512{Some(s.gen)}else{None}})}
-pub fn feed(gen:u32,data:&[u8],eof:bool)->bool{
+pub fn need_data()->Option<u32>{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();if matches!(s.phase,Phase::Buffering|Phase::Playing)&&!s.eof&&s.ring.free()>=512{Some(s.generation)}else{None}})}
+pub fn feed(generation:u32,data:&[u8],eof:bool)->bool{
     let t=now();
     critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();
-        if s.gen!=gen||!matches!(s.phase,Phase::Buffering|Phase::Playing)||s.eof{return false}
+        if s.generation!=generation||!matches!(s.phase,Phase::Buffering|Phase::Playing)||s.eof{return false}
         if s.ring.push(data).is_err(){fallback(&mut s,t);return false}
         if eof{s.ring.finish();s.eof=true;}
         if s.phase==Phase::Buffering&&(s.ring.available()>=PREBUFFER||s.eof){
@@ -58,7 +58,7 @@ pub fn feed(gen:u32,data:&[u8],eof:bool)->bool{
         true
     })
 }
-pub fn media_failed(gen:u32){let t=now();critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if s.gen==gen&&matches!(s.phase,Phase::Buffering|Phase::Playing){fallback(&mut s,t);}});log::warn!("[sd-alarm] state=fallback reason=sd_read");}
+pub fn media_failed(generation:u32){let t=now();critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if s.generation==generation&&matches!(s.phase,Phase::Buffering|Phase::Playing){fallback(&mut s,t);}});log::warn!("[sd-alarm] state=fallback reason=sd_read");}
 /// Returns true when the SD alarm owns the output window, including silence
 /// during prebuffer and EOF drain. The caller has already zeroed the window.
 pub fn audio_fill(out:&mut[u8],volume:u8)->bool{
@@ -68,7 +68,7 @@ pub fn audio_fill(out:&mut[u8],volume:u8)->bool{
             Phase::Buffering|Phase::Draining=>true,
             Phase::Playing=>{
                 if s.ring.fill_stereo(out,volume).is_err(){fallback(&mut s,t);}
-                else if s.ring.finished(){s.phase=Phase::Draining;s.deadline=t.saturating_add(DRAIN_MS);}
+                else {s.last_underruns=s.ring.underruns();if s.ring.finished(){s.phase=Phase::Draining;s.deadline=t.saturating_add(DRAIN_MS);}}
                 true
             },
             Phase::Fallback=>{
