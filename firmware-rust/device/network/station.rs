@@ -67,7 +67,7 @@ async fn observe(stack: Stack<'_>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Exit { Exhausted, ManualAp, Failed }
+pub enum Exit { Exhausted, ManualAp, SaveSettings, Failed }
 
 pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, iface: Interface<'static>, seed:u64, resources:&mut StackResources<3>, ssid:&str, password:&str) -> Exit {
     let cfg = wifi::Config::Station(
@@ -81,7 +81,8 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
     use embassy_futures::select::{select3,Either3};
     let outcome=select3(link(controller),embassy_futures::select::select(task.run(),observe(stack)),async {
         loop {
-            if super::control::wait().await == super::control::Request::StartAp { break super::control::Request::StartAp; }
+            let r=super::control::wait().await;
+            if matches!(r,super::control::Request::StartAp|super::control::Request::SaveSettings){break r;}
         }
     }).await;
     super::control::set_sta_connected(false);
@@ -89,6 +90,7 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
         Either3::First(_) => Exit::Exhausted,
         Either3::Second(embassy_futures::select::Either::Second(())) => Exit::Exhausted,
         Either3::Third(super::control::Request::StartAp) => Exit::ManualAp,
+        Either3::Third(super::control::Request::SaveSettings) => Exit::SaveSettings,
         _ => Exit::Failed,
     }
 
