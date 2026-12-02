@@ -47,6 +47,16 @@ async fn action_result(socket:&mut TcpSocket<'_>, result:Result<(),Error>){
     };
     reply(socket,status,"application/json",body).await;
 }
+async fn stage_result(socket:&mut TcpSocket<'_>,result:Result<(),stackchan_super_core::storage::StorageError>){
+    use stackchan_super_core::storage::StorageError;
+    let (status,body)=match result {
+        Ok(())=>("202 Accepted","{\"staged\":true,\"persistent\":false,\"flash_commit_enabled\":false}"),
+        Err(StorageError::Exhausted)=>("409 Conflict","{\"error\":\"pending or profile capacity\"}"),
+        Err(StorageError::Unavailable)=>("503 Service Unavailable","{\"error\":\"settings unavailable\"}"),
+        Err(_)=>("400 Bad Request","{\"error\":\"invalid settings\"}"),
+    };
+    reply(socket,status,"application/json",body).await;
+}
 async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
     let json = "application/json";
     match web::route(request,config::WEB_TOKEN) {
@@ -64,8 +74,29 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
             }else{let _=body.push_str("{\"epoch\":null,\"rtc_persisted\":false}");}
             reply(socket,"200 OK",json,&body).await;
         }
-        Ok(Route::WifiUpsert | Route::WifiRemove) =>
-            reply(socket,"503 Service Unavailable",json,"{\"error\":\"settings write unavailable\"}").await,
+        Ok(route @ (Route::WifiUpsert | Route::WifiRemove)) => {
+            // route() already authenticated the request and validated body length.
+            let body=core::str::from_utf8(request).ok().and_then(|r|r.split_once("\r\n\r\n").map(|(_,body)|body));
+            let result=body.ok_or(stackchan_super_core::storage::StorageError::Invalid)
+                .and_then(|body|crate::storage::request::stage_wifi(body,route==Route::WifiRemove));
+            stage_result(socket,result).await;
+        }
+        Ok(Route::WifiStageStatus) => {
+            use crate::storage::request::{self,Status};
+            let state=match request::status(){
+                Status::Idle=>"idle",Status::Pending=>"pending",Status::Saving=>"saving",
+                Status::Saved=>"saved",Status::Failed=>"failed",
+            };
+            let mut body=heapless::String::<128>::new();
+            let _=write!(body,"{{\"state\":\"{}\",\"available\":{},\"flash_commit_enabled\":false}}",state,request::available());
+            reply(socket,"200 OK",json,&body).await;
+        }
+        Ok(Route::WifiCancel) => {
+            match crate::storage::request::cancel(){
+                Ok(())=>reply(socket,"200 OK",json,"{\"cancelled\":true,\"persistent\":false}").await,
+                Err(_)=>reply(socket,"409 Conflict",json,"{\"error\":\"busy\"}").await,
+            }
+        }
         Ok(Route::Status) => {
             let (requested,applied)=face::expression_status();
             let mut body=heapless::String::<512>::new();
@@ -165,6 +196,8 @@ pub async fn serve(stack:Stack<'_>) {
         socket.set_timeout(Some(Duration::from_secs(5)));
         if socket.accept(80).await.is_ok() {
             let _=with_timeout(Duration::from_secs(5),read_and_handle(&mut socket,&mut request)).await;
+            // Avoid retaining request bodies (including Wi-Fi passwords) between clients.
+            request.fill(0);
             socket.close();
             let _=with_timeout(Duration::from_millis(200),socket.flush()).await;
         }

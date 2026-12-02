@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -84,9 +84,12 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
     } else if !body.is_empty() || length.unwrap_or(0) != 0 {
         return Err(Reject::BadRequest);
     }
+    if method == "POST" && path == "/api/wifi/cancel" && origin != Some(ORIGIN) { return Err(Reject::Forbidden); }
     let selected = match (method,path) {
         ("POST","/api/wifi/upsert") => Route::WifiUpsert,
         ("POST","/api/wifi/remove") => Route::WifiRemove,
+        ("GET","/api/wifi/stage") => Route::WifiStageStatus,
+        ("POST","/api/wifi/cancel") => Route::WifiCancel,
         ("GET","/") => Route::Index,
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
@@ -135,6 +138,13 @@ mod tests {
         let req = b"POST /api/wifi/upsert HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 3\r\n\r\nabc";
         assert_eq!(route(req, KEY), Ok(Route::WifiUpsert));
         assert_eq!(route(&req[..req.len()-1], KEY), Err(Reject::BadRequest));
+    }
+    #[test] fn wifi_stage_status_and_cancel_auth(){
+        assert_eq!(route(b"GET /api/wifi/stage HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"GET /api/wifi/stage HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::WifiStageStatus));
+        assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
+        assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::WifiCancel));
     }
     #[test] fn mic_auth(){
         assert_eq!(route(b"POST /api/mic/record HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));

@@ -31,3 +31,6 @@ Use dedicated approved Rust flashing workflow, not old JS script.
 Capture serial boot and sustained logs; test each feature with real hardware,
 measure RAM and audio quality; retain production rollback. Never upload
 credentials/backups. This checklist is not certification.
+
+## Wi-Fi staging checkpoint
+Authenticated AP endpoints accept one validated profile change in RAM, expose staging status, and allow cancellation. This does not change the active profile or write flash. The browser settings form is deferred until a verified commit flow exists. The esp-radio 0.18 controller Drop implementation logs deinit failure without returning it: do not use Drop alone as proof of radio shutdown. Flash commit requires a verified shutdown result and credential protection review. No hardware validation yet.

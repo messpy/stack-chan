@@ -29,6 +29,17 @@ pub fn submit(settings:Settings)->Result<(),StorageError>{
         m.pending=Some(settings);m.status=Status::Pending;Ok(())
     })
 }
+/// Discard a staged change without modifying the current settings or flash.
+pub fn cancel()->Result<(),StorageError>{
+    critical_section::with(|cs|{
+        let mut m=MAILBOX.borrow(cs).borrow_mut();
+        if m.status==Status::Saving{return Err(StorageError::Exhausted);}
+        m.pending=None;
+        m.status=Status::Idle;
+        Ok(())
+    })
+}
+pub fn available()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.is_some())}
 pub fn status()->Status{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().status)}
 // Restricted to network owner. Call only after confirmed radio shutdown.
 pub(crate) fn save_after_shutdown(store:&mut Option<super::SettingsStore>)->Result<(),StorageError>{
