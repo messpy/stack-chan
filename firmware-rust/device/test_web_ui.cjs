@@ -16,6 +16,7 @@ function browser(){
     TextEncoder,AbortSignal,confirm:()=>true,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
       calls.push([url,options]);
       let data={};
+      if(url==="/api/v1/display/status")data={drowsy_seconds:60,sleep_seconds:300,status_bar:false,stage:"Awake",idle_ms:0};
       if(url==="/api/reminders")data={items:[{id:1,kind:"timer",remaining:20}],capacity:8,persistent:false};
       if(url==="/api/reminders/sounds")data={timer:2,alarm:1,persistent:false};
       if(url==="/api/ai/text")data={provider:"offline",generative:false,handled:true,reply:"こんにちは。"};
@@ -153,4 +154,17 @@ test("settings save requires explicit consent for staged Wi-Fi",async()=>{
   await elements.get("settingsSave").click();
   assert.equal(calls[0][0],"/api/settings/save/wifi");
   assert.match(elements.get("saveStatus").textContent,/保存要求/);
+});
+
+test("appearance applies only bounded validated settings over authenticated API",async()=>{
+  const {elements,calls,ctx}=browser();
+  assert.equal(elements.get("appearanceApply").disabled,true);
+  vm.runInContext('authenticated=true;token="0123456789abcdef0123456789abcdef";controls()',ctx);
+  elements.get("idleDrowsy").value="300";elements.get("idleSleep").value="60";
+  await elements.get("appearanceApply").click();assert.equal(calls.length,0);
+  elements.get("idleDrowsy").value="60";elements.get("idleSleep").value="300";elements.get("statusBar").checked=false;
+  await elements.get("appearanceApply").click();
+  assert.equal(calls[0][0],"/api/v1/display/config/60/300/hide");
+  assert.equal(calls[1][0],"/api/v1/display/status");
+  assert.equal(elements.get("statusBar").checked,false);
 });
