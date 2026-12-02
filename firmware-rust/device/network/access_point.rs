@@ -34,10 +34,7 @@ pub async fn run(spawner:Spawner, controller:&mut WifiController<'static>, iface
     };
     embassy_futures::select::select3(task.run(),services,stop).await;
     info!("[wifi] mode=ap state=services_stopped");
-    // Stop the radio only after DHCP, HTTP and runner futures have been dropped.
-    if controller.stop_async().await.is_err() {
-        warn!("[wifi] mode=ap state=failed reason=radio_stop");
-        return false;
-    }
+    // esp-radio 0.18 stops and restarts the radio inside set_config on mode changes.
+    // Returning true only means the session ended; it does NOT authorize flash writes.
     true
 }
