@@ -364,3 +364,15 @@ release. No continuous hold, autonomous motion or hardware verification.
 
 No merge, no flash, and no claim of hardware acceptance. All new changes
 require current host tests and cross-build, then physical testing.
+
+### Reuse a verified historical device identity
+
+Instead of typing an independently recorded MAC, use
+`--identity-backup /absolute/path/to/previous/rust-flash-run` in place of
+`--mac` with update-cores3.sh. The selected directory must be a known backup
+of the intended unit: checksums, two complete identical 16 MiB images,
+partition data, and three matching historical MAC logs are required.
+The original files are not changed. A fresh chip/security check,
+double backup and app-only readback are still required before a write.
+Never select an unknown backup or use the current USB chip to establish
+its own expected identity.
