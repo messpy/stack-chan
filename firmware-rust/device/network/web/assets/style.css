@@ -1,1 +1,22 @@
 *{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#1f2937;font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:22px}header{margin:12px 0 24px}h1{font-size:34px;margin:4px 0}header p,.note,footer{color:#64748b;font-size:14px}.eyebrow{font-size:11px;letter-spacing:.14em;color:#386766;font-weight:700}section{background:white;border:1px solid #e1e5ea;border-radius:15px;padding:18px;margin:0 0 16px}h2{font-size:18px;margin:0 0 12px}label{display:block;font-size:14px;margin-bottom:6px}input,button{font:inherit;border-radius:8px;padding:11px;border:1px solid #cbd5e1}input{width:100%;margin-bottom:9px}button{background:#233e45;color:white;cursor:pointer}button:disabled{opacity:.4;cursor:default}.buttons{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.face{height:145px;background:#111;border-radius:12px;position:relative;margin:14px 0}.face i{position:absolute;top:35%;width:14px;height:14px;background:white;border-radius:50%;left:26%}.face i:nth-child(2){left:70%}.face b{position:absolute;top:66%;left:35%;width:30%;height:7px;background:white}dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:14px}dd{margin:0;text-align:right}footer{text-align:center}#status{overflow-wrap:anywhere}
+
+/* Same palette and category navigation as stackchan-super archive-web-page. */
+body{background:#f4f5ef;color:#173c37}
+main{max-width:760px;padding:20px}
+header{margin:12px 0 16px}h1{font-size:30px}
+header p,.note,footer,.category-caption{color:#546b60}
+section{border:0;border-radius:16px;margin:16px 0;padding:18px}
+input,button{border-color:#b8c8c0;border-radius:9px}
+button{background:#236a5a;min-height:44px}
+button:disabled{opacity:.5}
+[hidden]{display:none!important}
+.category-nav{display:flex;gap:6px;position:sticky;top:0;z-index:5;padding:10px 0;margin:16px 0 6px;background:#f4f5ef;overflow-x:auto;border-bottom:1px solid #d7e1d8;scrollbar-width:thin}
+.category-nav button{flex:1 0 auto;text-align:center;white-space:nowrap;padding:12px 16px;border-radius:12px;color:#46665f;font-weight:600;background:#e6ede6;border:0}
+.category-nav button[aria-selected="true"]{background:#173e3b;color:#fff;box-shadow:0 3px 8px #173e3b20}
+.category-caption{margin:16px 2px;font-size:14px;line-height:1.6}
+[data-category] h2{font-size:20px;margin:0 0 16px}
+[data-category] p{line-height:1.65}
+button:focus-visible,input:focus-visible{outline:3px solid #d89339;outline-offset:3px}
+#status{padding:10px 14px;border-radius:12px;background:#e6ede6;font-size:14px}
+.pending{border:1px dashed #b8c8c0;background:#f9faf6}
+@media(max-width:520px){main{padding:16px 12px}.category-nav{gap:5px}.category-nav button{padding:11px 12px;font-size:14px}section{padding:16px;border-radius:15px}}
