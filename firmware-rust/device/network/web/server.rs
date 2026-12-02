@@ -40,6 +40,9 @@ async fn wav(socket:&mut TcpSocket<'_>){
 }
 async fn camera_frame(socket:&mut TcpSocket<'_>){
     let frame=match api::capture().await{Ok(f)=>f,Err(e)=>{action_result(socket,Err(e)).await;return;}};
+    send_frame(socket,&frame).await;
+}
+async fn send_frame(socket:&mut TcpSocket<'_>,frame:&[u8]){
     let mut head=heapless::String::<256>::new();
     if write!(head,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",frame.len()).is_err(){return;}
     if socket.write_all(head.as_bytes()).await.is_err(){return;}
@@ -65,6 +68,9 @@ async fn stage_result(socket:&mut TcpSocket<'_>,result:Result<(),stackchan_super
     };
     reply(socket,status,"application/json",body).await;
 }
+async fn job_accepted(socket:&mut TcpSocket<'_>,result:Result<u32,Error>){
+    match result{Ok(id)=>{let mut body=heapless::String::<96>::new();let _=write!(body,"{{\"job_id\":{},\"status\":\"queued\"}}",id);reply(socket,"202 Accepted","application/json",&body).await;},Err(e)=>action_result(socket,Err(e)).await}
+}
 async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
     let json = "application/json";
     let route=web::route(request,config::WEB_TOKEN);
@@ -75,6 +81,25 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::JobCamera)=>job_accepted(socket,api::queue_camera()).await,
+        Ok(Route::JobPrompt)=>{
+            let result=core::str::from_utf8(request).ok().and_then(|r|r.split_once("\r\n\r\n").map(|(_,body)|body)).ok_or(Error::InvalidInput).and_then(api::queue_prompt);
+            job_accepted(socket,result).await;
+        },
+        Ok(Route::JobStatus(id))=>{
+            if let Some(s)=api::job_status(id){
+                let mut body=heapless::String::<192>::new();
+                let error=match s.error{Some(Error::Busy)=>"busy",Some(Error::Unsupported)=>"unsupported",Some(_)=>"failed",None=>""};
+                let _=write!(body,"{{\"job_id\":{},\"kind\":\"{:?}\",\"status\":\"{:?}\",\"error\":\"{}\"}}",s.id,s.kind,s.phase,error);
+                reply(socket,"200 OK",json,&body).await;
+            }else{reply(socket,"404 Not Found",json,"{}").await;}
+        },
+        Ok(Route::JobAnswer(id))=>{
+            match api::job_answer(id){Ok(a)=>{let mut body=heapless::String::<384>::new();let _=write!(body,"{{\"provider\":\"offline\",\"generative\":false,\"handled\":{},\"reply\":\"{}\"}}",a.handled,a.reply);reply(socket,"200 OK",json,&body).await;},Err(e)=>action_result(socket,Err(e)).await}
+        },
+        Ok(Route::JobFrame(id))=>match api::job_frame(id){Ok(frame)=>send_frame(socket,&frame).await,Err(e)=>action_result(socket,Err(e)).await},
+        Ok(Route::JobCancel(id))=>action_result(socket,api::cancel_job(id)).await,
+        Ok(Route::JobRelease(id))=>action_result(socket,api::release_job(id)).await,
         Ok(Route::AppearanceStatus)=>{
             let a=api::appearance();let (stage,ms)=api::idle_status();
             let mut body=heapless::String::<256>::new();
