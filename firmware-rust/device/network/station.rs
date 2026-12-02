@@ -77,6 +77,8 @@ pub async fn run(spawner: Spawner, controller: &mut WifiController<'static>, ifa
         _ => warn!("[wifi] state=transition_requested reason=other"),
     }
     // Scoped runner and link futures are dropped before returning.
-    // Radio shutdown and resource reuse must be verified before starting AP.
+    if controller.stop_async().await.is_err() {
+        warn!("[wifi] mode=sta state=failed reason=radio_stop");
+    }
 
 }
