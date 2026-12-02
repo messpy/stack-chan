@@ -1,58 +1,70 @@
-//! Single pending request. Network owner consumes only after radio shutdown.
+//! Single owner settings transaction; radio must be inactive at commit.
 use core::cell::RefCell;
 use critical_section::Mutex;
 use stackchan_super_core::storage::{multi::Settings, StorageError};
-#[derive(Clone,Copy,PartialEq,Eq)]
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
 pub enum Status { Idle, Pending, Saving, Saved, Failed }
-struct Mailbox { pending:Option<Settings>, current:Option<Settings>, status:Status }
-static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,current:None,status:Status::Idle}));
+struct Mailbox { pending:Option<Settings>, current:Option<Settings>, status:Status, commit:bool }
+static MAILBOX:Mutex<RefCell<Mailbox>>=Mutex::new(RefCell::new(Mailbox{pending:None,current:None,status:Status::Idle,commit:false}));
 pub fn initialize(settings: Settings) {
     critical_section::with(|cs| MAILBOX.borrow(cs).borrow_mut().current = Some(settings));
 }
 pub fn stage_wifi(body: &str, remove: bool) -> Result<(), StorageError> {
+    if !remove{
+        let (ssid,password)=body.split_once('\n').ok_or(StorageError::Invalid)?;
+        if ssid==crate::network::config::AP_SSID||password==crate::network::config::AP_PASSWORD{return Err(StorageError::Invalid);}
+    }
     critical_section::with(|cs| {
         let mut m = MAILBOX.borrow(cs).borrow_mut();
-        if matches!(m.status, Status::Pending | Status::Saving) { return Err(StorageError::Exhausted); }
+        if m.commit||matches!(m.status, Status::Pending | Status::Saving) { return Err(StorageError::Exhausted); }
         let mut settings = m.current.ok_or(StorageError::Unavailable)?;
         stackchan_super_core::network::profiles::apply_web_change(&mut settings.profiles, body, remove)?;
+        settings.wifi_configured=true;
         settings.encode()?;
         m.pending = Some(settings);
         m.status = Status::Pending;
         Ok(())
     })
 }
-pub fn submit(settings:Settings)->Result<(),StorageError>{
-    settings.encode()?;
+/// Explicit save, including a snapshot of the local application settings.
+/// Wi-Fi credentials require the separate browser plaintext-at-rest consent.
+pub fn request_commit(allow_wifi:bool)->Result<(),StorageError>{
+    if !crate::runtime::save_safe(){return Err(StorageError::Exhausted);}
+    let (volume,sounds,alarms)=crate::runtime::settings_snapshot();
     critical_section::with(|cs|{
         let mut m=MAILBOX.borrow(cs).borrow_mut();
-        if matches!(m.status,Status::Pending|Status::Saving){return Err(StorageError::Exhausted);}
-        m.pending=Some(settings);m.status=Status::Pending;Ok(())
+        if m.commit||m.status==Status::Saving{return Err(StorageError::Exhausted);}
+        if m.pending.is_some()&&!allow_wifi{return Err(StorageError::Exhausted);}
+        let mut s=m.pending.or(m.current).ok_or(StorageError::Unavailable)?;
+        s.volume=volume;s.sounds=sounds;s.alarms=alarms;
+        s.encode()?;
+        m.pending=Some(s);m.commit=true;m.status=Status::Saving;Ok(())
     })
 }
 /// Discard a staged change without modifying the current settings or flash.
 pub fn cancel()->Result<(),StorageError>{
     critical_section::with(|cs|{
         let mut m=MAILBOX.borrow(cs).borrow_mut();
-        if m.status==Status::Saving{return Err(StorageError::Exhausted);}
-        m.pending=None;
-        m.status=Status::Idle;
-        Ok(())
+        if m.commit||m.status==Status::Saving{return Err(StorageError::Exhausted);}
+        m.pending=None;m.status=Status::Idle;Ok(())
     })
 }
 pub fn available()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.is_some())}
 pub fn status()->Status{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().status)}
-// Restricted to network owner. Call only after confirmed radio shutdown.
+pub fn commit_requested()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().commit)}
+pub(crate) fn fail(){critical_section::with(|cs|{let mut m=MAILBOX.borrow(cs).borrow_mut();m.pending=None;m.commit=false;m.status=Status::Failed;});}
+/// Network owner only, after checked terminal shutdown or before radio init.
 pub(crate) fn save_after_shutdown(store:&mut Option<super::SettingsStore>)->Result<(),StorageError>{
     let settings=critical_section::with(|cs|{
         let mut m=MAILBOX.borrow(cs).borrow_mut();
+        if !m.commit{return Err(StorageError::Unavailable);}
         let s=m.pending.take().ok_or(StorageError::Unavailable)?;
         m.status=Status::Saving;Ok(s)
     })?;
     let result=match store.as_mut(){Some(s)=>s.save(settings),None=>Err(StorageError::Unavailable)};
-    critical_section::with(|cs| {
-        let mut m = MAILBOX.borrow(cs).borrow_mut();
-        if result.is_ok() { m.current = Some(settings); m.status = Status::Saved; }
-        else { m.status = Status::Failed; }
+    critical_section::with(|cs|{
+        let mut m=MAILBOX.borrow(cs).borrow_mut();m.commit=false;
+        if result.is_ok(){m.current=Some(settings);m.status=Status::Saved;}else{m.status=Status::Failed;}
     });
     result
 }
