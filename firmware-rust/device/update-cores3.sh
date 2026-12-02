@@ -15,15 +15,16 @@ fatal() {
     exit 1
 }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || fatal "repository not found"
-MODE= MAC= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180
+MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --check|--write) [ -z "$MODE" ] || fatal "duplicate mode"; MODE="${1#--}"; shift;;
         --yes) YES=yes; shift;;
-        --mac|--port|--commit|--wifi-config|--seconds)
+        --mac|--identity-backup|--port|--commit|--wifi-config|--seconds)
             [ "$#" -ge 2 ] || fatal "missing value for $1"
             case "$1" in
                 --mac) MAC="$2";;
+                --identity-backup) IDENTITY_BACKUP="$2";;
                 --port) PORT="$2";;
                 --commit) EXPECTED="$2";;
                 --wifi-config) CONFIG="$2";;
@@ -35,7 +36,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$MODE" ] && [ "$YES" = yes ] || fatal "specify --check or --write and --yes"
-[[ "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || fatal "independently known --mac required"
+[ -z "$MAC" ] || [ -z "$IDENTITY_BACKUP" ] || fatal "choose --mac or --identity-backup"
+if [ -n "$IDENTITY_BACKUP" ]; then
+    STEP=historical_identity
+    echo "[CHECK] STEP=$STEP"
+    MAC="$(python3 "$ROOT/firmware-rust/device/identity_from_backup.py" "$IDENTITY_BACKUP")" || fatal "historical backup identity verification failed"
+    echo "[INFO] PASS STEP=historical_identity; fresh device identity will be compared before writing"
+fi
+[[ "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || fatal "independently known --mac or --identity-backup required"
 [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] || fatal "full expected --commit required"
 [[ "$SECONDS_CAPTURE" =~ ^[0-9]{2,3}$ ]] && ((10#$SECONDS_CAPTURE>=90 && 10#$SECONDS_CAPTURE<=600)) || fatal "seconds must be 90..600"
 [ -z "$LOCAL_AP" ] || [ -z "$CONFIG" ] || fatal "choose --local-ap or --wifi-config"
