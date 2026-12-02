@@ -180,13 +180,13 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         }
         Ok(Route::Status) => {
             let (requested,applied)=face::expression_status();
-            let mut body=heapless::String::<512>::new();
+            let mut body=heapless::String::<640>::new();
             let local=runtime::status();
             let (head_state,head_direction)=runtime::head::status();
             let (ir_state,ir_count)=runtime::ir::status();
             let (mic_state,mic_levels)=runtime::mic::status();
             let applied=applied.map(web::emotion_name).unwrap_or("unconfirmed");
-            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false,\"mic_state\":\"{:?}\",\"mic_left_peak\":{},\"mic_right_peak\":{}}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count,mic_state,mic_levels.left_peak,mic_levels.right_peak);
+            let _=write!(body,"{{\"mode\":\"ap\",\"requested\":\"{}\",\"applied\":\"{}\",\"persistent\":false,\"timer\":\"{:?}\",\"remaining_seconds\":{},\"speaker\":{},\"touch\":{},\"volume\":{},\"sound\":\"{:?}\",\"head_state\":\"{:?}\",\"head_direction\":\"{:?}\",\"ir_state\":\"{:?}\",\"ir_count\":{},\"ir_appliance_confirmed\":false,\"mic_state\":\"{:?}\",\"mic_left_peak\":{},\"mic_right_peak\":{},\"sd\":\"{:?}\"}}",web::emotion_name(requested),applied,local.phase,local.remaining,local.speaker,local.touch,local.volume,local.sound,head_state,head_direction,ir_state,ir_count,mic_state,mic_levels.left_peak,mic_levels.right_peak,crate::storage::sd::status());
             reply(socket,"200 OK",json,&body).await;
         }
         Ok(Route::Expression(e)) => {
