@@ -10,19 +10,22 @@ use stackchan_super_core::network::wifi::WifiQr;
 use crate::network::{config, control};
 
 use stackchan_super_core::ui::{QrWindow, QR_DISPLAY_MS, menu};
-static MENU_REQUEST:AtomicBool=AtomicBool::new(false);
-static MENU_VISIBLE:AtomicBool=AtomicBool::new(false);
-pub fn open_menu(){MENU_REQUEST.store(true,Ordering::Relaxed);}
-pub fn close_menu(){MENU_REQUEST.store(false,Ordering::Relaxed);MENU_VISIBLE.store(false,Ordering::Relaxed);}
-pub fn menu_visible()->bool{MENU_VISIBLE.load(Ordering::Relaxed)}
-
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],wifi:menu::WifiState)->bool{
+use menu::Screen;
+static SCREEN_REQUEST:AtomicU8=AtomicU8::new(0);
+static SCREEN_VISIBLE:AtomicU8=AtomicU8::new(255);
+pub fn navigate(screen:Screen){SCREEN_VISIBLE.store(255,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
+pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
+fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
+async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose)->bool{
+    // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
-                let value=if menu::white_pixel(x as u16,(y+row) as u16,wifi){255}else{0};
+                let value=menu::pixel(screen,x as u16,(y+row) as u16,wifi).unwrap_or_else(||{
+                    if stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16){0xffff}else{0}
+                });
                 let i=(row*320+x)*2;
-                buf[i]=value;buf[i+1]=value;
+                buf[i..i+2].copy_from_slice(&value.to_be_bytes());
             }
         }
         if display.blit(0,y as i32,320,2,&buf[..1280]).await.is_err(){return false;}
@@ -87,9 +90,7 @@ pub async fn render(display: &'static mut DisplayTy) {
     let mut failures = 0u32;
     let mut qr_window=QrWindow::default();
     let mut qr_dirty = false;
-    let mut menu_dirty=false;
     let mut menu_drawn=None;
-    let mut menu_until=0u64;
     let mut frames = 0u32;
     let mut window_frames = 0u32;
     let mut window_draw_ms = 0u64;
@@ -102,21 +103,13 @@ pub async fn render(display: &'static mut DisplayTy) {
         let toggle=QR_TOGGLE.swap(false,Ordering::Relaxed);
         // Complete the first face frame before presenting the setup overlay.
         let mut wanted=qr_window.observe(now,ap&&frames>0,toggle);
-        // QR owns the screen when requested; close any menu before painting.
-        if wanted {close_menu();}
-        if menu_dirty&&(!MENU_REQUEST.load(Ordering::Relaxed)||now>=menu_until||wanted){
-            close_menu();
-            if !paint_setup(display,&mut buf,None).await{
-                error!("[ui] menu=clear_failed");
-                Timer::after(Duration::from_millis(500)).await;
-                continue;
-            }
-            menu_dirty=false;menu_drawn=None;previous=None;
-        }
+        if wanted&&requested_screen()!=Screen::Face {navigate(Screen::Face);}
         if wanted&&!qr_dirty {
             if let Ok(qr) = WifiQr::new(config::AP_SSID, config::AP_PASSWORD) {
                 // Mark dirty BEFORE transferring any credential-bearing pixels.
                 qr_dirty = true;
+                SCREEN_VISIBLE.store(255,Ordering::Relaxed);
+                menu_drawn=None;
                 APPLIED.store(255, Ordering::Relaxed);
                 if paint_setup(display, &mut buf, Some(&qr)).await {
                     qr_window.drawn(Instant::now().as_millis());
@@ -147,30 +140,34 @@ pub async fn render(display: &'static mut DisplayTy) {
                 continue;
             }
             qr_dirty = false;
+            menu_drawn=None;
             previous = None;
             info!("[wifi] qr=hidden");
         }
-        if MENU_REQUEST.load(Ordering::Relaxed)&&frames>0 {
-            let wifi=menu_wifi();
-            if !menu_dirty {menu_dirty=true;menu_until=now.saturating_add(30_000);}
-            if menu_drawn!=Some(wifi){
-                MENU_VISIBLE.store(false,Ordering::Relaxed);
-                APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,wifi).await{
-                    close_menu();
-                    error!("[ui] menu=draw_failed");
-                    Timer::after(Duration::from_millis(100)).await;
-                    continue;
-                }
-                menu_drawn=Some(wifi);
-                MENU_VISIBLE.store(true,Ordering::Relaxed);
-                info!("[ui] menu=shown");
-            }
-            Timer::after(Duration::from_millis(100)).await;
-            continue;
-        }
         let mut pose = motion.at(now.saturating_sub(started));
         pose.emotion = decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral);
+        let screen=requested_screen();
+        let wifi=menu_wifi();
+        // First face transfer remains measured by the existing boot path.
+        if frames>0 {
+            if menu_drawn!=Some((screen,wifi)){
+                SCREEN_VISIBLE.store(255,Ordering::Relaxed);
+                APPLIED.store(255,Ordering::Relaxed);
+                if !paint_menu(display,&mut buf,screen,wifi,pose).await{
+                    menu_drawn=None;
+                    error!("[ui] state=draw_failed");
+                    Timer::after(Duration::from_millis(500)).await;
+                    continue;
+                }
+                menu_drawn=Some((screen,wifi));
+                SCREEN_VISIBLE.store(screen as u8,Ordering::Relaxed);
+                previous=None;
+            }
+            if screen!=Screen::Face{
+                Timer::after(Duration::from_millis(100)).await;
+                continue;
+            }
+        }
         if previous != Some(pose) {
             let mut ok = true;
             'tiles: for tile in TILES {
