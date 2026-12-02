@@ -13,6 +13,7 @@ pub fn start() -> ! {
     runtime::init(speaker.is_some(),touch.is_some());
     let _ = runtime::set_volume(settings.volume);
     runtime::restore_sounds(settings.sounds);
+    runtime::restore_alarms(settings.alarms);
     info!("[startup] component=display state=done");
     if let Some((parts,cpu,interrupt))=head {
         let stack=HEAD_STACK.init(esp_hal::system::Stack::new());
