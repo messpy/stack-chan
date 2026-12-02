@@ -38,6 +38,9 @@ pub async fn dhcp_server(stack: Stack<'_>) {
         let dest = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::BROADCAST), DHCP_CLIENT_PORT);
         if let Err(e) = socket.send_to(&resp[..resp_len], dest).await {
             warn!("DHCP send failed: {:?}", e);
+        } else if resp.get(240..243) == Some(&[53, 1, 5][..]) {
+            // Successful ACK transmission is a hint, not proof of receipt.
+            super::control::note_ap_lease();
         }
     }
 }
