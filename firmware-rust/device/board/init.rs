@@ -253,7 +253,7 @@ impl DisplayTy{
         dc.set_output_enable(false);dc.set_input_enable(true);
         let slow=SpiConfig::default().with_frequency(Rate::from_mhz(10)).with_mode(SpiMode::_0);
         let fast=SpiConfig::default().with_frequency(Rate::from_mhz(40)).with_mode(SpiMode::_0);
-        let result=if bus.apply_config(&slow).is_ok(){crate::storage::sd::read_sector(bus,sd_cs,card,lba,out)}else{Err(Error::Io)};
+        let result=if bus.apply_config(&slow).is_ok(){crate::storage::sd::read_sector(&mut *bus,&mut *sd_cs,card,lba,out)}else{Err(Error::Io)};
         sd_cs.set_high();
         // Eight clocks while deselected allow the card to release MISO.
         // On a failed release never turn GPIO35 back into a driven output.
