@@ -107,6 +107,29 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
                 reply(socket,"200 OK",json,&body).await;
             }else{reply(socket,"500 Internal Server Error",json,"{}").await;}
         }
+        Ok(Route::ReminderList)=>{
+            use stackchan_super_core::apps::reminder::Kind;
+            let mut body=heapless::String::<1536>::new();
+            let _=body.push_str("{\"items\":[");
+            let mut first=true;
+            for row in runtime::reminder_rows().into_iter().flatten(){
+                if !first{let _=body.push(',');}first=false;
+                let kind=if row.kind==Kind::Timer{"timer"}else{"alarm"};
+                if write!(body,"{{\"id\":{},\"kind\":\"{}\",\"remaining\":{},\"hour\":{},\"minute\":{},\"daily\":{},\"ringing\":{}}}",row.id,kind,row.remaining,row.hour,row.minute,row.daily,row.ringing).is_err(){reply(socket,"500 Internal Server Error",json,"{}").await;return;}
+            }
+            let _=body.push_str("],\"capacity\":8,\"persistent\":false}");
+            reply(socket,"200 OK",json,&body).await;
+        },
+        Ok(Route::ReminderCancel(id))=>action_result(socket,runtime::cancel_reminder(id)).await,
+        Ok(Route::ReminderAlarm(h,m,d))=>action_result(socket,runtime::start_alarm(h,m,d)).await,
+        Ok(Route::ReminderSounds)=>{
+            let s=runtime::reminder_sounds();let mut body=heapless::String::<128>::new();
+            let _=write!(body,"{{\"timer\":{},\"alarm\":{},\"persistent\":false}}",s.timer as u8,s.alarm as u8);
+            reply(socket,"200 OK",json,&body).await;
+        },
+        Ok(Route::ReminderTone(kind,tone))=>{
+            runtime::set_reminder_sound(kind,tone);action_result(socket,Ok(())).await;
+        },
         Ok(Route::ClockSync(epoch,offset)) => {
             runtime::wall_clock::sync(epoch,offset);
             reply(socket,"200 OK",json,"{\"synced\":true,\"rtc_persisted\":false}").await;
