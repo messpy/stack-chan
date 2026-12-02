@@ -26,7 +26,7 @@ def main():
     tasks = board / "src/tasks/mod.rs"
     touch = board / "src/tasks/input.rs"
     m = replace_once(manifest.read_text(), '[dependencies]\n',
-                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\n')
+                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\nserde = { version = "1", default-features = false, features = ["derive"] }\nserde-json-core = "0.6"\n')
     s = main_rs.read_text()
     s = replace_once(s, "mod config;\n", "")
     start = "    let mut config_store = config::ConfigStore::new(board.flash);"
@@ -94,6 +94,7 @@ def main():
     shutil.copy2(root / "device/main.rs", main_rs)
     shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
     shutil.copy2(root / "device/api.rs", board / "src/api.rs")
+    shutil.copy2(root / "device/usb_rpc.rs", board / "src/usb_rpc.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")
     shutil.copytree(root / "device/network", board / "src/network")
     shutil.copytree(root / "device/runtime", board / "src/runtime")

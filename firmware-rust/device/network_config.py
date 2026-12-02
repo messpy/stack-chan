@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 def parse(data):
-    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "ap_ssid", "ap_password", "web_token", "servo_enabled", "ir_tx_pin", "ir_rx_pin", "ir_confirmed", "mic_enabled"}:
+    if not isinstance(data, dict) or not {"mode", "ssid", "password"} <= set(data) or set(data) - {"mode", "ssid", "password", "ap_ssid", "ap_password", "web_token", "servo_enabled", "ir_tx_pin", "ir_rx_pin", "ir_confirmed", "mic_enabled", "usb_token"}:
         raise ValueError("expected mode, ssid, password")
     mode, ssid, password = (data[k] for k in ("mode", "ssid", "password"))
     if not all(isinstance(x, str) for x in (mode, ssid, password)):
@@ -33,6 +33,9 @@ def parse(data):
     token = data.get("web_token", "")
     if not isinstance(token, str) or (token and (not ap_ssid or len(token) != 32 or any(c not in "0123456789abcdef" for c in token))):
         raise ValueError("web_token must be 32 lowercase hex characters with AP credentials")
+    usb_token = data.get("usb_token", token)
+    if not isinstance(usb_token, str) or (usb_token and (len(usb_token) != 32 or any(c not in "0123456789abcdef" for c in usb_token))):
+        raise ValueError("usb_token must be 32 lowercase hex characters")
     if type(data.get("servo_enabled", False)) is not bool:
         raise ValueError("servo_enabled must be boolean")
     tx,rx,confirmed=(data.get("ir_tx_pin",0),data.get("ir_rx_pin",0),data.get("ir_confirmed",False))
@@ -85,6 +88,7 @@ def generate(path, source=None, fixture=None):
     text += f"pub const AP_SSID: &str = {rust_string(data.get('ap_ssid', ssid if mode == 'ap' else ''))};\n"
     text += f"pub const AP_PASSWORD: &str = {rust_string(data.get('ap_password', password if mode == 'ap' else ''))};\n"
     text += f"pub const WEB_TOKEN: &str = {rust_string(data.get('web_token', ''))};\n"
+    text += f"pub const USB_TOKEN: &str = {rust_string(data.get('usb_token', data.get('web_token', '')))};\n"
     text += "pub const SERVO_ENABLED: bool = " + str(data.get("servo_enabled", False)).lower() + ";\n"
     text += f"pub const IR_TX_PIN: u8 = {data.get('ir_tx_pin',0)};\n"
     text += "pub const MIC_ENABLED: bool = " + str(data.get("mic_enabled",False)).lower() + ";\n"

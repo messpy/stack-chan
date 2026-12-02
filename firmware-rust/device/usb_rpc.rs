@@ -1,0 +1,100 @@
+//! Bounded newline JSON RPC, independent of radio state. Shared printer
+//! serializes responses with logs; the HAL owns RX only.
+use core::fmt::Write;
+use embassy_time::Timer;
+use esp_hal::{peripherals::USB_DEVICE, usb_serial_jtag::UsbSerialJtag};
+use heapless::String;
+use serde::Deserialize;
+use stackchan_super_core::{apps::reminder::Kind, network::web::{self, Route}};
+use crate::{api::{self,Command},runtime,network::config};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request<'a> {
+    id: u32,
+    token: &'a str,
+    method: &'a str,
+    path: &'a str,
+}
+
+fn action(cmd: Command) -> Result<String<1536>, &'static str> {
+    api::execute(cmd).map_err(|_| "command_rejected")?;
+    let mut out=String::new();
+    out.push_str("{\"accepted\":true}").map_err(|_|"overflow")?;
+    Ok(out)
+}
+
+fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
+    // Reuse HTTP route validation and authentication, but only expose the
+    // explicitly allowed clock/reminder subset over USB.
+    if !matches!(req.method,"GET"|"POST") || req.path.len()>128 ||
+        !req.path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b)) ||
+        req.token.len()!=32 || !req.token.bytes().all(|b|b.is_ascii_hexdigit()) {
+        return Err("invalid_request");
+    }
+    let mut wire=String::<384>::new();
+    write!(wire,"{} {} HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: {}\r\n\r\n",req.method,req.path,req.token).map_err(|_|"overflow")?;
+    let route=web::route(wire.as_bytes(),config::USB_TOKEN).map_err(|_|"request_rejected")?;
+    let mut out=String::new();
+    match route {
+        Route::ClockStatus=>{
+            if let Some((epoch,offset))=runtime::wall_clock::now(){
+                write!(out,"{{\"epoch\":{},\"offset_minutes\":{},\"rtc_persisted\":{}}}",epoch,offset,runtime::wall_clock::rtc_state()==2).map_err(|_|"overflow")?;
+            }else{out.push_str("{\"epoch\":null,\"rtc_persisted\":false}").map_err(|_|"overflow")?;}
+        },
+        Route::ReminderList=>{
+            out.push_str("{\"items\":[").map_err(|_|"overflow")?;
+            let mut first=true;
+            for row in api::reminders().into_iter().flatten(){
+                if !first{out.push(',').map_err(|_|"overflow")?;}first=false;
+                let kind=if row.kind==Kind::Timer{"timer"}else{"alarm"};
+                write!(out,"{{\"id\":{},\"kind\":\"{}\",\"remaining\":{},\"hour\":{},\"minute\":{},\"daily\":{},\"ringing\":{}}}",row.id,kind,row.remaining,row.hour,row.minute,row.daily,row.ringing).map_err(|_|"overflow")?;
+            }
+            out.push_str("],\"capacity\":8,\"persistent\":false}").map_err(|_|"overflow")?;
+        },
+        Route::ClockSync(e,o)=>return action(Command::ClockSync(e,o)),
+        Route::ReminderAlarm(h,m,d)=>return action(Command::AlarmAdd(h,m,d)),
+        Route::ReminderCancel(id)=>return action(Command::ReminderCancel(id)),
+        Route::StopRinging=>return action(Command::StopRinging),
+        Route::AlarmCancelAll=>return action(Command::AlarmCancelAll),
+        Route::StartTimer(s)=>return action(Command::TimerStart(s)),
+        Route::StopTimer=>return action(Command::TimerStop),
+        _=>return Err("unsupported_route"),
+    }
+    Ok(out)
+}
+
+fn process(line:&[u8]){
+    match serde_json_core::from_slice::<Request<'_>>(line){
+        Ok((req,used)) if line[used..].iter().all(|b|b.is_ascii_whitespace())=>{
+            match dispatch(&req){
+                Ok(body)=>esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}",req.id,body),
+                Err(e)=>esp_println::println!("\n@SC {{\"id\":{},\"ok\":false,\"error\":\"{}\"}}",req.id,e),
+            }
+        },
+        _=>esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"invalid_json\"}}"),
+    }
+}
+
+#[embassy_executor::task]
+pub async fn run(peripheral:USB_DEVICE<'static>){
+    if config::USB_TOKEN.len()!=32{
+        log::info!("[usb-rpc] state=disabled reason=no_token");return;
+    }
+    let mut usb=UsbSerialJtag::new(peripheral);
+    log::info!("[usb-rpc] state=ready");
+    let mut line=heapless::Vec::<u8,512>::new();
+    let mut discard=false;
+    loop{
+        // Bound work per tick so continuous serial traffic cannot starve UI.
+        for _ in 0..128{
+            let Ok(byte)=usb.read_byte() else{break;};
+            if byte==b'\n'{
+                if discard{esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"frame_too_large\"}}");}
+                else if !line.is_empty(){process(&line);}
+                line.clear();discard=false;
+            }else if !discard && line.push(byte).is_err(){line.clear();discard=true;}
+        }
+        Timer::after_millis(5).await;
+    }
+}

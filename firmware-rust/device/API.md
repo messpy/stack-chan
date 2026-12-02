@@ -183,3 +183,17 @@ staging ring handles backpressure, wrap, EOF padding and counts producer
 starvation, NOT hardware DMA underruns. The runtime LCD/SD SPI pin mux
 adapter, continuous I2S DMA consumer, per-alarm file selection and
 persistence still need implementation. No full-length song playback claim.
+
+## Experimental USB RPC (Issue #130)
+
+USB is independent of Wi-Fi. A private config may specify a 32 lowercase hex
+`usb_token`; if omitted the existing web_token is used. Empty disables USB.
+Use a separate USB token for USB-only builds with mode off. No credentials in CI.
+Host: install pyserial, close other serial monitors, then run
+`python3 firmware-rust/device/rust-mcp-bridge.py check --usb /dev/ttyACM0`.
+The same option works with serve. Requests are newline JSON objects containing
+id (u32), token, method, path; responses are newline @SC JSON with matching id,
+ok and result/error. Only clock and reminder/timer routes are allowed. No
+legacy Hub wire compatibility is claimed. No automatic retry after timeout.
+Alarm registration remains RAM-only until explicit settings save. Build and
+physical USB validation are required before use.

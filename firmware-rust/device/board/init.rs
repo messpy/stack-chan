@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
+pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>, esp_hal::peripherals::USB_DEVICE<'static>) {
     let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     // AP/mic link exceeded the internal DRAM stack boundary by ~22 KiB.
     // Leave 32 KiB more room for static tasks/DMA. Runtime heap headroom
@@ -86,7 +86,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
             Err(_)=>{warn!("[camera] state=unavailable reason=controller");None}
         }
     }else{None};
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera)
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera,peripherals.USB_DEVICE)
 }
 
 impl ScsHead {

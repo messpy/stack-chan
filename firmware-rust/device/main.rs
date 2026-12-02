@@ -22,3 +22,5 @@ fn main() -> ! {
 mod storage;
 
 mod api;
+
+mod usb_rpc;

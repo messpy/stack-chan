@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Local authenticated MCP compatibility bridge for the native Rust AP API.
-No USB ownership, no cloud, no flash, no automatic service installation.
+Optional exclusive USB transport; no cloud, no flash, no automatic service installation.
 SD file playback and legacy Hub-specific operations are deliberately not exposed.
 """
 import argparse
@@ -41,6 +41,42 @@ class Device:
         except (OSError,urllib.error.URLError,ValueError) as e:
             # No automatic retry of a possibly executed write.
             raise RuntimeError("device request failed; check AP and read current state before retrying") from e
+
+class UsbDevice:
+    def __init__(self, token, port):
+        if not isinstance(token,str) or len(token)!=32 or any(c not in "0123456789abcdef" for c in token):
+            raise ValueError("invalid USB token")
+        import serial
+        import secrets
+        self.token=token
+        self.serial=serial.Serial(port,115200,timeout=0.2,write_timeout=2,exclusive=True)
+        self.ident=secrets.randbelow(2**31)
+    def call(self,path,method="GET"):
+        import time
+        self.ident=(self.ident+1)%2**32
+        payload=json.dumps({"id":self.ident,"token":self.token,"method":method,"path":path},separators=(",",":")).encode()+b"\n"
+        if len(payload)>512:raise ValueError("USB request too large")
+        try:
+            self.serial.write(payload)
+            deadline=time.monotonic()+8
+            pending=bytearray()
+            while time.monotonic()<deadline:
+                chunk=self.serial.read(128)
+                for b in chunk:
+                    if b==10:
+                        line=bytes(pending);pending.clear()
+                        if not line.startswith(b"@SC "):continue
+                        try:value=json.loads(line[4:])
+                        except ValueError:continue
+                        if not isinstance(value,dict) or value.get("id")!=self.ident:continue
+                        if value.get("ok") is not True:raise RuntimeError("USB command rejected")
+                        result=value.get("result")
+                        if not isinstance(result,dict):raise RuntimeError("invalid USB response")
+                        return result
+                    elif len(pending)<4096:pending.append(b)
+            raise RuntimeError("USB response timeout; inspect state before retrying")
+        except OSError as e:
+            raise RuntimeError("USB transport failed; inspect state before retrying") from e
 
 def clock(device):
     epoch=device.call("/api/clock").get("epoch")
@@ -173,15 +209,17 @@ def serve(device,token):
                 self.send_json(202 if result is None else 200,result)
             except (ValueError,TypeError,OSError):
                 self.send_json(400,{"error":"invalid request"})
-    print("[INFO] MCP bridge listening only on 127.0.0.1:8090; AP connection required",flush=True)
+    print("[INFO] MCP bridge listening only on 127.0.0.1:8090; selected device transport required",flush=True)
     with HTTPServer(("127.0.0.1",8090),Handler) as server:server.serve_forever()
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=("check","serve"))
     p.add_argument("--ap-config",type=Path,default=Path.home()/".config/stackchan/rust-local-ap.json")
+    p.add_argument("--usb", metavar="PORT", help="use exclusive USB RPC instead of AP")
     args=p.parse_args()
-    device=Device(private_json(args.ap_config)["web_token"])
+    config=private_json(args.ap_config)
+    device=UsbDevice(config.get("usb_token",config.get("web_token")),args.usb) if args.usb else Device(config["web_token"])
     if args.mode=="check":
         print(json.dumps(clock(device),ensure_ascii=False));return
     token=os.environ.get("STACKCHAN_MCP_TOKEN","")
