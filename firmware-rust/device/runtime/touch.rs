@@ -15,7 +15,7 @@ pub async fn input(mut touch:TouchTy){
                 if point.is_some(){face::note_activity();}
                 let screen=face::visible_screen();
                 let qr=face::qr_visible();
-                let current=(screen,qr);
+                let current=(screen,qr,face::qr_page());
                 if last!=Some(current){blocked=true;tap.reset();last=Some(current);}
                 if blocked{if point.is_none(){blocked=false;}}
                 else if let Some(event)=tap.observe_end(point){
@@ -28,7 +28,7 @@ pub async fn input(mut touch:TouchTy){
                         continue;
                     }
                     let TouchEnd::Tap(x,y)=event else{continue;};
-                    if qr{let _=face::toggle_qr();}
+                    if qr{face::qr_tap(x,y);}
                     else if let Some(screen)=screen{
                         match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){
                             Some(MenuAction::Navigate(next))=>{if next==Screen::ClockSetup{super::open_clock();}face::navigate(next);},
