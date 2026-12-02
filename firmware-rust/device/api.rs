@@ -10,7 +10,7 @@ pub enum Command {
     AlarmCancelAll, ReminderCancel(u32), StopRinging, ReminderTone(Option<Kind>,Tone),
     Volume(u8), TestSound, Head(Direction), HeadJog(Direction),
     IrLearn, IrSend, IrClear, MicRecord, MicClear,
-    AudioBegin(usize), AudioPlay, AudioStop, ClockSync(u64,i16), ToggleAp,
+    AudioBegin(usize), AudioPlay, AudioStop, ClockSync(u64,i16), ToggleAp, ApStart, ApStop, Appearance(stackchan_super_core::power::idle::Appearance), Wake,
 }
 fn ready()->Result<(),Error>{
     if storage::request::commit_requested(){Err(Error::Busy)}else{Ok(())}
@@ -42,6 +42,10 @@ pub fn execute(cmd:Command)->Result<(),Error>{
             if !stackchan_super_core::system::rtc::valid_epoch(epoch)||!(-720..=840).contains(&offset){return Err(Error::InvalidInput);}
             runtime::wall_clock::sync(epoch,offset);Ok(())
         },
+        Command::Appearance(a)=>face::set_appearance(a),
+        Command::Wake=>{face::note_activity();Ok(())},
+        Command::ApStart=>ap_outcome(crate::network::control::set_ap(true)),
+        Command::ApStop=>ap_outcome(crate::network::control::set_ap(false)),
         Command::ToggleAp=>match crate::network::control::toggle_ap(){
             crate::network::control::Outcome::Accepted=>Ok(()),
             crate::network::control::Outcome::Busy=>Err(Error::Busy),
@@ -49,6 +53,9 @@ pub fn execute(cmd:Command)->Result<(),Error>{
         },
     }
 }
+fn ap_outcome(o:crate::network::control::Outcome)->Result<(),Error>{match o{crate::network::control::Outcome::Accepted=>Ok(()),crate::network::control::Outcome::Busy=>Err(Error::Busy),_=>Err(Error::Unsupported)}}
+pub fn appearance()->stackchan_super_core::power::idle::Appearance{face::appearance()}
+pub fn idle_status()->(stackchan_super_core::power::IdleStage,u32){face::idle_status()}
 pub fn audio_chunk(offset:usize,bytes:&[u8])->Result<(),Error>{ready()?;runtime::sound::clip_chunk(offset,bytes)}
 pub async fn capture()->Result<alloc::vec::Vec<u8>,Error>{ready()?;let ticket=runtime::camera::request()?;ticket.wait().await}
 pub fn stage_wifi(body:&str,remove:bool)->Result<(),StorageError>{storage::request::stage_wifi(body,remove)}
