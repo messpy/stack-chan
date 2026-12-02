@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus, AiStatus, AiText, ReminderList, ReminderCancel(u32), ReminderAlarm(u8,u8,bool), ReminderSounds, ReminderTone(Option<crate::apps::reminder::Kind>,crate::apps::reminder::Tone) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -93,6 +93,32 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/") => Route::Index,
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
+        ("GET","/api/reminders")=>Route::ReminderList,
+        ("GET","/api/reminders/sounds")=>Route::ReminderSounds,
+        ("POST",p) if p.starts_with("/api/reminders/")=>{
+            use crate::apps::reminder::{Kind,Tone};
+            if origin!=Some(ORIGIN){return Err(Reject::Forbidden);}
+            let parts=p.strip_prefix("/api/reminders/").ok_or(Reject::BadRequest)?;
+            let mut it=parts.split('/');
+            let route=match it.next(){
+                Some("cancel")=>Route::ReminderCancel(it.next().ok_or(Reject::BadRequest)?.parse().map_err(|_|Reject::BadRequest)?),
+                Some("alarm")=>{
+                    let hour=it.next().ok_or(Reject::BadRequest)?.parse::<u8>().map_err(|_|Reject::BadRequest)?;
+                    let minute=it.next().ok_or(Reject::BadRequest)?.parse::<u8>().map_err(|_|Reject::BadRequest)?;
+                    let daily=match it.next(){Some("daily")=>true,Some("once")=>false,_=>return Err(Reject::BadRequest)};
+                    if hour>23||minute>59{return Err(Reject::BadRequest);}
+                    Route::ReminderAlarm(hour,minute,daily)
+                },
+                Some("sound")=>{
+                    let kind=match it.next(){Some("timer")=>Some(Kind::Timer),Some("alarm")=>Some(Kind::Alarm),Some("both")=>None,_=>return Err(Reject::BadRequest)};
+                    let tone=Tone::from_u8(it.next().ok_or(Reject::BadRequest)?.parse().map_err(|_|Reject::BadRequest)?).ok_or(Reject::BadRequest)?;
+                    Route::ReminderTone(kind,tone)
+                },
+                _=>return Err(Reject::NotFound),
+            };
+            if it.next().is_some(){return Err(Reject::BadRequest);}
+            route
+        },
         ("GET","/api/status") => Route::Status,
         ("GET","/api/ai/status") => Route::AiStatus,
         ("POST","/api/ai/text") => Route::AiText,
