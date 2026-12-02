@@ -1,4 +1,6 @@
-export function bootSpeechEnabled(settings={}) { return settings.bootSpeak !== false }
+// Silent by default, including older configurations with bootSpeak=true.
+// A fresh explicit opt-in from the existing startup settings UI is required.
+export function bootSpeechEnabled(settings={}) { return settings.bootSpeakOptIn === true }
 const digits = ['', 'いち', 'に', 'さん', 'よん', 'ご', 'ろく', 'なな', 'はち', 'きゅう']
 const hours = [
   'れいじ',
