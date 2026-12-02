@@ -325,3 +325,42 @@ GC0308 at 0x21, CoreS3 official DVP pins, no XCLK output; dedicated LCD_CAM/DMA2
 
 ## Camera monitor UI parity with stackchan-super (31a06776)
 The camera/control page now follows archive-web-page.js monitor section: begin/end monitor, camera/audio checkboxes, LIVE start/stop, preview beside the directional pad, LED and text-to-speech controls, capture/recording and image AI sections. Original element IDs and one-second post-frame interval retained. The monitor is currently a browser-local lifecycle; native authenticated one-frame API remains POST /api/camera/frame, RGB565 canvas, no original JPEG/session RPC. Audio LIVE, continuous hold-to-move servo, LEDs, TTS/subtitles, SD capture and image AI are visibly disabled, not simulated. Servo remains explicit bounded position commands, blocked during live if the last frame is older than 3 s. Leaving the category or hiding the document stops capture. Physical camera quality and concurrency remain unverified.
+
+
+## Shared reminders, settings and peripheral checkpoint
+
+The local alarm and timer now share a bounded eight-entry scheduler, ID-based
+reservation cancellation, one ringing/audio owner and common notification
+settings. Wall-clock alarms retain once/daily semantics, monotonic timers
+do not depend on wall-clock corrections. The local and authenticated AP web
+screens share the reservations; standard/low/high tones can be selected for
+alarm, timer or both in the audio tab. Reservation and newly changed tone
+settings are RAM-only; the SCS3 snapshot extends SCS2 with two tone fields
+and legacy decoding. Boot restores the stored tone fields if a valid settings
+partition exists. Actual settings writes remain disabled. In particular the
+legacy physical partition table has no scsettings partition, and esp-radio
+0.18 Drop does not provide verified deinitialization; do not enable a live
+flash write or silently store unencrypted Wi-Fi passwords.
+
+SD: probe at boot before LCD takes SPI2/DMA ownership. SD CS stays high
+afterward. CRC-checked read-only SD v2 block access and FAT32 boot-sector
+recognition only, not a mounted filesystem. No runtime bus switching,
+file listing, writes, or SD audio playback. No SD is a nonfatal result.
+Verify display and card probe on actual CoreS3 before enabling more features.
+
+Audio: authenticated RAM-only canonical 24 kHz mono PCM16 WAV upload,
+maximum 48,044 bytes (one second), 1024-byte sequential chunks, strict
+header validation, explicit play/stop/status. Native speaker task converts
+mono to stereo using the same DMA owner as alarms and yields priority to
+ringing at chunk boundaries. AP exit cancels/discards the clip. No MP3,
+long streaming, SD sound selection or simultaneous microphone/speaker.
+Verify I2S rate, memory pressure, audible gaps and alarm priority in hardware.
+
+Camera: authenticated one-frame snapshot uses the existing RGB565 capture;
+the browser encodes a PNG and downloads to the phone. No SD save or video.
+Servo: existing absolute directions plus explicit bounded 20-step relative
+jog using readback, with calibrated limits and existing single owner/fault
+release. No continuous hold, autonomous motion or hardware verification.
+
+No merge, no flash, and no claim of hardware acceptance. All new changes
+require current host tests and cross-build, then physical testing.
