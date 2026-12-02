@@ -7,3 +7,5 @@ pub mod tone;
 pub mod capture;
 
 pub mod wav;
+
+pub mod stream;
