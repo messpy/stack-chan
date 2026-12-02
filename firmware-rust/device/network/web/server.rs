@@ -38,6 +38,15 @@ async fn wav(socket:&mut TcpSocket<'_>){
     }
     let _=socket.flush().await;
 }
+async fn camera_frame(socket:&mut TcpSocket<'_>){
+    let ticket=match runtime::camera::request(){Ok(t)=>t,Err(e)=>{action_result(socket,Err(e)).await;return;}};
+    let frame=match ticket.wait().await{Ok(f)=>f,Err(e)=>{action_result(socket,Err(e)).await;return;}};
+    let mut head=heapless::String::<256>::new();
+    if write!(head,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",frame.len()).is_err(){return;}
+    if socket.write_all(head.as_bytes()).await.is_err(){return;}
+    for chunk in frame.chunks(1024){if socket.write_all(chunk).await.is_err(){return;}}
+    let _=socket.flush().await;
+}
 async fn action_result(socket:&mut TcpSocket<'_>, result:Result<(),Error>){
     let (status,body)=match result {
         Ok(())=>("202 Accepted","{\"accepted\":true}"),
@@ -123,6 +132,8 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::MicRecord)=>action_result(socket,runtime::mic::request()).await,
         Ok(Route::MicClear)=>action_result(socket,runtime::mic::clear()).await,
         Ok(Route::MicWav)=>wav(socket).await,
+        Ok(Route::CameraFrame)=>camera_frame(socket).await,
+        Ok(Route::CameraStatus)=>{let mut body=heapless::String::<128>::new();let _=write!(body,"{{\"available\":{},\"busy\":{},\"width\":128,\"height\":96}}",runtime::camera::available(),runtime::camera::busy());reply(socket,"200 OK",json,&body).await;},
         Err(e) => {
             let (status,body)=match e {
                 Reject::Unauthorized=>("401 Unauthorized","{\"error\":\"authentication required\"}"),

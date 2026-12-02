@@ -67,8 +67,24 @@ test("five stackchan-super categories switch independently of API and auth",()=>
 });
 test("unimplemented feature buttons are explicitly disabled",()=>{
   const pending=[...html.matchAll(/<section class="pending">[\s\S]*?<\/section>/g)];
-  assert.ok(pending.length>=8);
+  assert.ok(pending.length>=7);
   for(const [section] of pending)assert.match(section,/<button type="button" disabled>/);
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size,ids.length);
+});
+
+test("camera conversion checks exact size and RGB565 colors",()=>{
+  const {ctx}=browser();
+  assert.equal(vm.runInContext('(()=>{let a=new Uint8Array(24576),b=new Uint8Array(49152);a[0]=248;a[2]=7;a[3]=224;a[5]=31;rgb565(a,b);return Array.from(b.slice(0,12)).join(",")})()',ctx),"255,0,0,255,0,255,0,255,0,0,255,255");
+  assert.throws(()=>vm.runInContext('rgb565(new Uint8Array(1),new Uint8Array(4))',ctx),/frame size/);
+});
+test("camera starts disabled and stops on category exit",()=>{
+  const {ctx,elements,tabs,calls}=browser();
+  assert.equal(elements.get("cameraStart").disabled,true);
+  vm.runInContext('authenticated=true;controls();cameraRunning=true;cameraControls()',ctx);
+  assert.equal(elements.get("cameraStop").disabled,false);
+  tabs[0].click();
+  assert.equal(elements.get("cameraStop").disabled,true);
+  assert.equal(elements.get("cameraCanvas").hidden,true);
+  assert.equal(calls.length,0);
 });

@@ -20,3 +20,5 @@ button:focus-visible,input:focus-visible{outline:3px solid #d89339;outline-offse
 #status{padding:10px 14px;border-radius:12px;background:#e6ede6;font-size:14px}
 .pending{border:1px dashed #b8c8c0;background:#f9faf6}
 @media(max-width:520px){main{padding:16px 12px}.category-nav{gap:5px}.category-nav button{padding:11px 12px;font-size:14px}section{padding:16px;border-radius:15px}}
+
+#cameraCanvas{display:block;width:100%;max-width:512px;aspect-ratio:4/3;height:auto;background:#000;image-rendering:pixelated;margin:12px auto}#cameraCanvas[hidden]{display:none}

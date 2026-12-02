@@ -1,5 +1,5 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry) {
+pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
     esp_alloc::heap_allocator!(size: 176 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
@@ -42,7 +42,30 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     let mut telemetry=BoardTelemetry{bus};
     if let Some(epoch)=telemetry.read_rtc(){crate::runtime::wall_clock::restore(epoch);info!("[rtc] state=restored");}else{warn!("[rtc] state=unavailable_or_invalid");}
     telemetry.sample_battery();
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry)
+    // CoreS3 GC0308 DVP uses its own clock. DMA2 is separate from LCD DMA1
+    // and audio DMA0. No camera register writes until authenticated capture.
+    let camera=if crate::network::config::WEB_TOKEN.len()==32{
+        use esp_hal::lcd_cam::{LcdCam,cam::{Camera,Config}};
+        let lcd_cam=LcdCam::new(peripherals.LCD_CAM);
+        let cfg=Config::default().with_invert_vsync(true);
+        match Camera::new(lcd_cam.cam,peripherals.DMA_CH2,cfg){
+            Ok(cam)=>{
+                let cam=cam.with_pixel_clock(peripherals.GPIO45).with_vsync(peripherals.GPIO46)
+                    .with_h_enable(peripherals.GPIO38).with_data0(peripherals.GPIO39)
+                    .with_data1(peripherals.GPIO40).with_data2(peripherals.GPIO41)
+                    .with_data3(peripherals.GPIO42).with_data4(peripherals.GPIO15)
+                    .with_data5(peripherals.GPIO16).with_data6(peripherals.GPIO48)
+                    .with_data7(peripherals.GPIO47);
+                let (rx,desc,_,_)=esp_hal::dma_buffers!(24576,0);
+                match esp_hal::dma::DmaRxBuf::new(desc,rx){
+                    Ok(buffer)=>Some(crate::runtime::camera::Parts{camera:cam,buffer,sensor:CameraSensor{bus}}),
+                    Err(_)=>{warn!("[camera] state=unavailable reason=buffer");None}
+                }
+            },
+            Err(_)=>{warn!("[camera] state=unavailable reason=controller");None}
+        }
+    }else{None};
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera)
 }
 
 impl ScsHead {
@@ -153,5 +176,40 @@ pub async fn telemetry(mut board:BoardTelemetry){
         let now=Instant::now().as_millis();
         if now>=next{board.sample_battery();next=now.saturating_add(5000);}
         Timer::after(Duration::from_millis(250)).await;
+    }
+}
+
+// CoreS3 official pin map: https://docs.m5stack.com/en/arduino/m5cores3/camera
+// GC0308 register sequence adapted from esp32-camera v2.1.3, Apache-2.0.
+mod gc0308_regs { include!("gc0308_regs.rs"); }
+pub struct CameraSensor{bus:&'static I2cBusCell}
+impl CameraSensor{
+    fn write(&self,r:u8,v:u8)->bool{
+        use embedded_hal::i2c::I2c as _;
+        I2cRefCellDevice::new(self.bus).write(0x21,&[r,v]).is_ok()
+    }
+    fn read(&self,r:u8)->Option<u8>{
+        use embedded_hal::i2c::I2c as _;
+        let mut v=[0];I2cRefCellDevice::new(self.bus).write_read(0x21,&[r],&mut v).ok()?;Some(v[0])
+    }
+    pub async fn initialize(&mut self)->bool{
+        use embassy_time::{Duration,Timer};
+        if !self.write(0xfe,0)||self.read(0)!=Some(0x9b)||!self.write(0xfe,0xf0){return false;}
+        Timer::after(Duration::from_millis(80)).await;
+        for &(r,v) in gc0308_regs::DEFAULTS{
+            if !self.write(r,v){return false;}
+            // Yield between I2C writes so touch/audio/timers stay schedulable.
+            Timer::after(Duration::from_millis(1)).await;
+        }
+        Timer::after(Duration::from_millis(80)).await;
+        // VGA 640x480 / 5, sensor-side subsampling, RGB565 output.
+        for &(r,v) in &[(0xfe,0),(0x24,0xa6),(0x05,0),(0x06,0),(0x07,0),(0x08,0),
+            (0x09,1),(0x0a,0xe8),(0x0b,2),(0x0c,0x88),
+            (0xfe,1),(0x53,0x80),(0x55,1),(0x54,0x55),(0x56,0),(0x57,0),(0x58,0),(0x59,0),(0xfe,0)]{
+            if !self.write(r,v){return false;}
+        }
+        let ok=self.read(0x24)==Some(0xa6);
+        if ok{info!("[camera] state=sensor_configured width=128 height=96");}
+        ok
     }
 }

@@ -317,3 +317,6 @@ explicitly disabled, not simulated. The user still enters the separate web
 token. No legacy RPC, cloud service, CDN or credential persistence added.
 Physical QR readability, browser rendering and hardware behavior remain
 unverified.
+
+## Experimental local camera LIVE
+GC0308 at 0x21, CoreS3 official DVP pins, no XCLK output; dedicated LCD_CAM/DMA2 (audio DMA0, LCD DMA1). Sensor defaults adapted from esp32-camera v2.1.3 Apache-2.0; 1/5 sensor subsampling, RGB565 128x96. Authenticated same-origin POST /api/camera/frame captures only on request, strict 24576-byte frame length, 700ms DMA deadline, 400ms server minimum interval, 500ms browser gap. A cancelled HTTP request cannot free active DMA; task stops/clears its buffer and discards orphaned result. Browser canvas conversion, no external service, no recording, stop on tab switch/hidden page. Camera hardware configuration is attempted only on first authenticated request; no claim of sensor power gating, pixel order, sync correctness, FPS, DRAM margin, or visual output until physical acceptance. Existing AP-only token remains required. CI host tests and cross-build required before flash.

@@ -6,7 +6,7 @@ pub const HOST: &str = "192.168.4.1";
 pub const ORIGIN: &str = "http://192.168.4.1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel }
+pub enum Route { Index, Css, Js, Status, Expression(Emotion), StartTimer(u32), StopTimer, Volume(u8), TestSound, Head(Direction), IrLearn, IrSend, IrClear, MicRecord, MicClear, MicWav, ClockSync(u64,i16), ClockStatus, WifiUpsert, WifiRemove, WifiStageStatus, WifiCancel, CameraFrame, CameraStatus }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject { BadRequest, Forbidden, NotFound, Unauthorized, TooLarge }
@@ -94,6 +94,9 @@ pub fn route(request: &[u8], token: &str) -> Result<Route, Reject> {
         ("GET","/style.css") => Route::Css,
         ("GET","/app.js") => Route::Js,
         ("GET","/api/status") => Route::Status,
+        ("GET","/api/camera/status") => Route::CameraStatus,
+        ("POST","/api/camera/frame") if origin==Some(ORIGIN) => Route::CameraFrame,
+        ("POST","/api/camera/frame") => return Err(Reject::Forbidden),
         ("GET","/api/clock") => Route::ClockStatus,
         ("POST",p) if p.starts_with("/api/clock/sync/") => {
             let (epoch,offset)=p[16..].split_once('/').ok_or(Reject::BadRequest)?;
@@ -145,6 +148,12 @@ mod tests {
         assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
         assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
         assert_eq!(route(b"POST /api/wifi/cancel HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::WifiCancel));
+    }
+    #[test] fn camera_auth(){
+        assert_eq!(route(b"GET /api/camera/status HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"POST /api/camera/frame HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));
+        assert_eq!(route(b"POST /api/camera/frame HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
+        assert_eq!(route(b"POST /api/camera/frame HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Ok(Route::CameraFrame));
     }
     #[test] fn mic_auth(){
         assert_eq!(route(b"POST /api/mic/record HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n",KEY),Err(Reject::Unauthorized));

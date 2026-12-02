@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown";
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady);for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady);for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -83,12 +83,12 @@ async function status(){
 async function run(action){
   if(busy)return;busy=true;controls();
   try{await action();authenticated=true;}
-  catch(error){authenticated=false;wifiAvailable=false;wifiState="unknown";$("wifiPassword").value="";$("wifiStatus").textContent="状態未確認";$("status").textContent="接続・認証エラー: "+error.message;$("applied").textContent="未確認";}
+  catch(error){stopCamera();authenticated=false;wifiAvailable=false;wifiState="unknown";$("wifiPassword").value="";$("wifiStatus").textContent="状態未確認";$("status").textContent="接続・認証エラー: "+error.message;$("applied").textContent="未確認";}
   finally{busy=false;controls();}
 }
 $("connect").addEventListener("click",()=>{
   if(busy)return;
-  token=$("token").value.trim();$("token").value="";
+  stopCamera();token=$("token").value.trim();$("token").value="";
   if(!/^[0-9a-f]{32}$/.test(token)){authenticated=false;$("status").textContent="32文字の16進トークンが必要です";controls();return;}
   run(async()=>{
     await status();
@@ -123,7 +123,7 @@ $("micWav").addEventListener("click",()=>run(async()=>{
   a.href=url;a.download="stackchan-mic.wav";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   await status();
 }));
-setInterval(()=>{if(authenticated&&!busy)run(status);},3000);
+setInterval(()=>{if(authenticated&&!busy&&!cameraRunning)run(status);},3000);
 
  // Category layout follows the stackchan-super on-device browser.
 const categoryTabs=[...document.querySelectorAll("[data-category-link]")];
@@ -136,6 +136,7 @@ function showCategory(name){
     tab.tabIndex=selected?0:-1;
   });
   categoryPanels.forEach(panel=>panel.hidden=panel.dataset.category!==name);
+  if(name!=="control")stopCamera();
   return true;
 }
 categoryTabs.forEach((tab,index)=>{
@@ -153,3 +154,60 @@ categoryTabs.forEach((tab,index)=>{
     target.focus();
   });
 });
+
+let cameraRunning=false,cameraGeneration=0,cameraAbort=null;
+function cameraControls(){
+  $("cameraStart").disabled=!authenticated||busy||cameraRunning;
+  $("cameraStop").disabled=!cameraRunning;
+}
+function stopCamera(message="停止中"){
+  cameraRunning=false;cameraGeneration++;
+  if(cameraAbort){cameraAbort.abort();cameraAbort=null;}
+  const canvas=$("cameraCanvas");
+  canvas.hidden=true;
+  const context=canvas.getContext?.("2d");
+  if(context)context.clearRect(0,0,128,96);
+  $("cameraStatus").textContent=message;
+  cameraControls();
+}
+function rgb565(raw,target){
+  if(raw.length!==24576||target.length!==49152)throw new Error("frame size mismatch");
+  for(let i=0,j=0;i<raw.length;i+=2,j+=4){
+    const n=raw[i]*256+raw[i+1];
+    const r=n>>11,g=(n>>5)&63,b=n&31;
+    target[j]=(r<<3)|(r>>2);target[j+1]=(g<<2)|(g>>4);target[j+2]=(b<<3)|(b>>2);target[j+3]=255;
+  }
+}
+async function cameraLoop(){
+  if(!authenticated||busy||cameraRunning)return;
+  cameraRunning=true;const generation=++cameraGeneration;cameraControls();
+  $("cameraStatus").textContent="接続中";
+  try{
+    const state=await request("/api/camera/status");
+    if(generation!==cameraGeneration)return;
+    if(state.available!==true)throw new Error("カメラ未検出または無効");
+    const canvas=$("cameraCanvas"),context=canvas.getContext("2d");
+    const image=context.createImageData(128,96);
+    while(cameraRunning&&generation===cameraGeneration&&authenticated){
+      if(busy){await new Promise(r=>setTimeout(r,250));continue;}
+      busy=true;controls();
+      try{
+        const controller=new AbortController();cameraAbort=controller;
+        const deadline=setTimeout(()=>controller.abort(),4500);
+        try{
+          const response=await fetch("/api/camera/frame",{method:"POST",headers:{"X-Stackchan-Token":token},cache:"no-store",redirect:"error",signal:controller.signal});
+          if(!response.ok){if(response.status===409){await new Promise(r=>setTimeout(r,500));continue;}throw new Error("HTTP "+response.status);}
+          const raw=new Uint8Array(await response.arrayBuffer());
+          if(generation!==cameraGeneration||!cameraRunning)return;
+          rgb565(raw,image.data);context.putImageData(image,0,0);canvas.hidden=false;
+          $("cameraStatus").textContent="LIVE · 128×96";
+        }finally{clearTimeout(deadline);if(cameraAbort===controller)cameraAbort=null;}
+      }finally{busy=false;controls();}
+      await new Promise(r=>setTimeout(r,500));
+    }
+  }catch(error){if(generation===cameraGeneration)stopCamera("映像取得失敗: "+error.message);}
+  finally{if(generation===cameraGeneration)stopCamera();}
+}
+$("cameraStart").addEventListener("click",cameraLoop);
+$("cameraStop").addEventListener("click",()=>stopCamera());
+document.addEventListener?.("visibilitychange",()=>{if(document.hidden)stopCamera();});

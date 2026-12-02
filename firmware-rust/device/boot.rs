@@ -8,7 +8,7 @@ static HEAD_EXECUTOR:StaticCell<esp_rtos::embassy::Executor>=StaticCell::new();
 static EXECUTOR: StaticCell<esp_rtos::embassy::Executor> = StaticCell::new();
 
 pub fn start() -> ! {
-    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry) = board::initialize();
+    let (display, wifi, rng, touch, speaker, head, ir, mic, flash, telemetry,camera) = board::initialize();
     let (store, settings) = crate::storage::restore(flash);
     runtime::init(speaker.is_some(),touch.is_some());
     let _ = runtime::set_volume(settings.volume);
@@ -31,6 +31,7 @@ pub fn start() -> ! {
         if let Some(speaker)=speaker {spawner.spawn(runtime::audio(speaker).unwrap());}
         if let Some(ir)=ir {spawner.spawn(runtime::ir::run(ir,network::config::IR_TX_PIN).unwrap());}
         if let Some(mic)=mic {spawner.spawn(runtime::mic::run(mic).unwrap());}
+        if let Some(camera)=camera {spawner.spawn(runtime::camera::run(camera).unwrap());}
         spawner.spawn(network::run(spawner, wifi, rng, store, settings).unwrap());
     })
 }

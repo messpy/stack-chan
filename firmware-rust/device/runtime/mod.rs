@@ -104,3 +104,5 @@ pub async fn clock(){
 }
 
 pub mod wall_clock;
+
+pub mod camera;
