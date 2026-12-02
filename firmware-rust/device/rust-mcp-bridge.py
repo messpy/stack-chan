@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Local authenticated MCP compatibility bridge for the native Rust AP API.
 No USB ownership, no cloud, no flash, no automatic service installation.
-SD file playback and legacy Hub-specific operations are deliberately not exposed.
+Read-only SD catalogue, bounded audition, and explicit music alarm commit.
+No legacy Hub-specific operations or direct SD writes.
 """
 import argparse
 import datetime as dt
@@ -28,8 +29,9 @@ class Device:
             raise ValueError("invalid AP token")
         self.token=token
         self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    def call(self,path,method="GET"):
-        req=urllib.request.Request(BASE+path,method=method,headers={
+    def call(self,path,method="GET",body=None):
+        payload=None if body is None else body.encode("utf-8")
+        req=urllib.request.Request(BASE+path,method=method,data=payload,headers={
             "X-Stackchan-Token":self.token,"Origin":BASE})
         try:
             with self.opener.open(req,timeout=8) as r:
@@ -61,13 +63,61 @@ def integer(v,lo,hi):
 def tools_call(device,name,args):
     if not isinstance(args,dict):raise ValueError("arguments must be an object")
     allowed={
-        "clock_now":set(),"sd_alarm_status":set(),"reminder_list":{"include_completed"},
+        "clock_now":set(),"sd_alarm_status":set(),"sd_files":{"offset"},"sd_preview":{"index"},
+        "sd_alarm_create":{"when","repeat","file"},"sd_alarm_disable":set(),"reminder_list":{"include_completed"},
         "timer_create":{"seconds","title"},"alarm_create":{"when","repeat","title"},
         "reminder_cancel":{"id"},"alarm_stop":set()
     }
     if name not in allowed or set(args)-allowed[name]:raise ValueError("unsupported tool or arguments")
     if name=="clock_now":return clock(device)
     if name=="sd_alarm_status":return device.call("/api/sd-alarm")
+    if name=="sd_files":
+        offset=integer(args.get("offset",0),0,48)
+        return device.call(f"/api/sd/files/{offset}")
+    if name=="sd_preview":
+        index=integer(args.get("index"),0,47)
+        return device.call(f"/api/sd/preview/{index}","POST")
+    if name=="sd_alarm_disable":
+        result=device.call("/api/sd-alarm/disable","POST")
+        if result.get("accepted") is not True:raise RuntimeError("save not accepted")
+        return {"accepted":True,"persistent":False,"reboot_expected":True,"verify":"Reconnect AP and check sd_alarm_status for source=flash_disabled"}
+    if name=="sd_alarm_create":
+        file=args.get("file")
+        if not isinstance(file,str) or not file.startswith("/") or len(file.encode("utf-8"))>240 or any(c in file for c in "\r\n\\") or not file.lower().endswith(".wav"):
+            raise ValueError("exact WAV path from sd_files required")
+        when=args.get("when")
+        if not isinstance(when,str) or len(when)>40:raise ValueError("timezone-aware ISO time required")
+        due=dt.datetime.fromisoformat(when)
+        if due.tzinfo is None or due.second or due.microsecond:raise ValueError("minute-aligned timezone-aware time required")
+        due=due.astimezone(JST)
+        c=device.call("/api/clock")
+        epoch=c.get("epoch")
+        if type(epoch) is not int or c.get("rtc_persisted") is not True:raise ValueError("verified device RTC required")
+        now=dt.datetime.fromtimestamp(epoch,JST)
+        if (due-now).total_seconds()<60:raise ValueError("schedule at least 60 seconds ahead")
+        repeat=args.get("repeat","once")
+        if repeat not in ("once","daily"):raise ValueError("invalid repeat")
+        if repeat=="daily":
+            next_due=now.replace(hour=due.hour,minute=due.minute,second=0,microsecond=0)
+            if next_due<=now:next_due+=dt.timedelta(days=1)
+            if due!=next_due:raise ValueError("daily alarm starts at next JST occurrence")
+        # Match the exact path from the onboard validated catalogue. No label guessing.
+        offset=0;found=False
+        for _ in range(12):
+            page=device.call(f"/api/sd/files/{offset}")
+            if any(row.get("path")==file for row in page.get("items",[])):found=True;break
+            nxt=page.get("next")
+            if nxt is None:break
+            if type(nxt) is not int or not offset<nxt<=48:raise ValueError("invalid SD catalogue")
+            offset=nxt
+        if not found:raise ValueError("WAV not found in verified catalogue")
+        state=device.call("/api/sd-alarm")
+        if state.get("source")=="flash" and state.get("path")==file and state.get("next_due_ms")==int(due.timestamp())*1000 and state.get("daily")== (repeat=="daily") and state.get("media_valid") is True and state.get("state")=="Armed":
+            return {"already_exists":True,"verified":True,"persistent":True,"status":state}
+        rule=("daily "+due.strftime("%H:%M")) if repeat=="daily" else ("once "+str(int(due.timestamp())))
+        result=device.call("/api/sd-alarm/save","POST",rule+"\n"+file+"\n")
+        if result.get("accepted") is not True:raise RuntimeError("save not accepted")
+        return {"accepted":True,"persistent":False,"reboot_expected":True,"file":file,"due":due.isoformat(),"verify":"Reconnect AP, call sd_alarm_status, compare path and next_due_ms; require Armed, source=flash, media_valid=true, rtc_persisted=true"}
     if name=="reminder_list":return rows(device)
     if name=="alarm_stop":
         device.call("/api/reminders/stop-ringing","POST")
@@ -117,7 +167,11 @@ def schema(properties,required=()):
 STR={"type":"string"}
 TOOLS=[
     {"name":"clock_now","description":"Read device clock","inputSchema":schema({})},
-    {"name":"sd_alarm_status","description":"Read persistent SD manifest alarm, actual filename, media validity and playback state; no write to SD","inputSchema":schema({})},
+    {"name":"sd_alarm_status","description":"Verify saved SD music alarm and actual filename, media, RTC, and playback state","inputSchema":schema({})},
+    {"name":"sd_files","description":"List four validated onboard SD WAVs per page; no SD removal","inputSchema":schema({"offset":{"type":"integer","minimum":0,"maximum":48}})},
+    {"name":"sd_preview","description":"Play up to ten seconds of an indexed onboard WAV for identification; no reservation change","inputSchema":schema({"index":{"type":"integer","minimum":0,"maximum":47}},["index"])},
+    {"name":"sd_alarm_create","description":"Explicitly save a music alarm with exact SD path and reboot; must verify after reconnect, not claim persistence at acceptance","inputSchema":schema({"when":STR,"file":STR,"repeat":{"type":"string","enum":["once","daily"]}},["when","file"])},
+    {"name":"sd_alarm_disable","description":"Explicitly disable persistent music alarm and reboot; verify after reconnect","inputSchema":schema({})},
     {"name":"reminder_list","description":"List current RAM reservations (not history)","inputSchema":schema({"include_completed":{"type":"boolean"}})},
     {"name":"timer_create","description":"Create RAM timer 10..7200 seconds; title is not stored","inputSchema":schema({"seconds":{"type":"integer","minimum":10,"maximum":7200},"title":STR},["seconds"])},
     {"name":"alarm_create","description":"Create next JST occurrence, minute resolution; built-in tone only; title not stored","inputSchema":schema({"when":STR,"repeat":{"type":"string","enum":["once","daily"]},"title":STR},["when"])},

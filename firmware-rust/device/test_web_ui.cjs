@@ -17,6 +17,10 @@ function browser(){
       calls.push([url,options]);
       let data={};
       if(url==="/api/v1/display/status")data={drowsy_seconds:60,sleep_seconds:300,status_bar:false,stage:"Awake",idle_ms:0};
+      if(url==="/api/sd/files/0")data={items:[{index:0,path:"/stackchan/actual.wav",seconds:180}],next:null,partial:false,mounted:true};
+      if(url==="/api/sd-alarm")data={state:"Unconfigured",settings_available:true,rtc_persisted:true,source:"none"};
+      if(url==="/api/clock")data={epoch:1796240100,rtc_persisted:true};
+      if(url==="/api/sd-alarm/save")data={accepted:true,persistent:false,reboot_expected:true};
       if(url==="/api/reminders")data={items:[{id:1,kind:"timer",remaining:20}],capacity:8,persistent:false};
       if(url==="/api/reminders/sounds")data={timer:2,alarm:1,persistent:false};
       if(url==="/api/ai/text")data={provider:"offline",generative:false,handled:true,reply:"こんにちは。"};
@@ -167,4 +171,20 @@ test("appearance applies only bounded validated settings over authenticated API"
   assert.equal(calls[0][0],"/api/v1/display/config/60/300/hide");
   assert.equal(calls[1][0],"/api/v1/display/status");
   assert.equal(elements.get("statusBar").checked,false);
+});
+
+test("onboard music list, preview and exact path save are authenticated",async()=>{
+  const {ctx,elements,calls}=browser();
+  vm.runInContext('authenticated=true;token="0123456789abcdef0123456789abcdef";controls()',ctx);
+  assert.equal(elements.get("sdSave").disabled,true);
+  await elements.get("sdRefresh").click();
+  assert.match(elements.get("sdFiles").textContent,/actual.wav/);
+  elements.get("sdIndex").value="0";
+  await elements.get("sdPreview").click();
+  assert.equal(calls[2][0],"/api/sd/preview/0");
+  elements.get("sdTime").value="07:10";elements.get("sdDaily").checked=true;
+  await elements.get("sdSave").click();
+  const save=calls.find(([url])=>url==="/api/sd-alarm/save");
+  assert.ok(save);assert.equal(save[1].body,"daily 07:10\n/stackchan/actual.wav\n");
+  assert.match(elements.get("sdStatus").textContent,/未確認/);
 });

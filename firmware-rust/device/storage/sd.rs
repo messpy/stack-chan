@@ -50,7 +50,7 @@ fn scan_catalog(volume:Volume,io:&mut impl Blocks){
         });
         // Missing optional root folders are normal. I/O and budget failures
         // are marked partial, never presented as an exhaustive inventory.
-        if !matches!(result,Ok(true)|Err(sdcard::Error::Address)){partial=true;}
+        if !matches!(result,Ok(true))&&!(dir!=0&&matches!(result,Err(sdcard::Error::Address))){partial=true;}
         if items.len()>=MAX_MEDIA{partial=true;break}
     }
     items.retain_mut(|m|match validate_media(volume,&mut budget,m.file){

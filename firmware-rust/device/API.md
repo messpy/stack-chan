@@ -231,3 +231,41 @@ underruns must be measured. This changes idle power use and the LCD
 BSP; require four-profile build, real shared-pin/SPI checks, sound
 test, reboot/RTC test and physical stop before flashing for daily use.
 No hardware success is claimed from source tests.
+
+
+## Onboard music alarm (no card removal)
+
+The SD card remains read-only and installed in CoreS3. The catalogue covers
+root, /stackchan, /music, up to 48 validated canonical WAVs; scan is bounded
+and marked partial when limited. An encrypted legacy library label is NOT
+decoded; use actual names and 10-second on-device audition. Catalogue IDs
+are boot-local; save uses the exact path, never just a numeric ID.
+
+- GET /api/sd/files/0 (pages of four, follow next).
+- POST /api/sd/preview/{index} (up to ten seconds, no schedule change).
+- POST /api/reminders/stop-ringing (stop audition/ringing).
+- POST /api/sd-alarm/save (UTF-8 two-line manifest text, max 300 bytes,
+  future once epoch seconds or daily HH:MM and exact path).
+- POST /api/sd-alarm/disable (persist disabled, reboot).
+- GET /api/sd-alarm (verify source=flash, Armed, exact path, next_due_ms,
+  media_valid=true, rtc_persisted=true, persistent=true after reboot).
+
+Web Audio tab and MCP sd_files, sd_preview, sd_alarm_create, sd_alarm_status,
+sd_alarm_disable implement these operations. AP token/Origin rules apply.
+Save requires verified RTC, dedicated scsettings partition, no active timers
+or playback, no staged Wi-Fi edit, at least 60 seconds before occurrence.
+Save acceptance is NOT persistence: controlled radio shutdown, checked
+two-slot flash write and software reset follow. Reconnect AP after restart
+and verify; never retry an ambiguous commit automatically.
+
+SCS6 settings extend SCS5 from 640 to 960 bytes, decode SCS2–SCS5, and use
+the existing two 4 KiB slots with generation and CRC. Explicit flash
+settings override an optional SCALARM.TXT; disable overrides it too. Without
+a provisioned partition, catalogue and audition work but save refuses.
+The existing update-cores3.sh accepts explicit --provision-settings:
+only exact verified legacy partition table and erased 8 KiB tail are
+eligible; already provisioned layout is preserved. This flag is NOT
+implicit. Requires full backup, identity/security checks and full readback,
+and user approval of the partition-table change. No NVS/vault/SD writes.
+Without SD at reboot a flash-configured alarm falls back to built-in tone.
+The older PC-mounted manifest method is optional, not required.

@@ -258,7 +258,7 @@ mod tests {
         let req=b"POST /api/sd/preview/3 HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n";
         assert_eq!(route(req,KEY),Ok(Route::SdPreview(3)));
         assert_eq!(route(b"POST /api/sd-alarm/disable HTTP/1.1\r\nHost: 192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\n\r\n",KEY),Err(Reject::Forbidden));
-        let req=b"POST /api/sd-alarm/save HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 21\r\n\r\ndaily 07:10\n/song.wav\n";
+        let req=b"POST /api/sd-alarm/save HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: 0123456789abcdef0123456789abcdef\r\nContent-Length: 22\r\n\r\ndaily 07:10\n/song.wav\n";
         assert_eq!(route(req,KEY),Ok(Route::SdAlarmSave));
     }
     #[test] fn ai_text_auth_origin_and_bound() {
