@@ -16,6 +16,8 @@ function browser(){
     TextEncoder,AbortSignal,setInterval:()=>{},setTimeout,fetch:async (url,options)=>{
       calls.push([url,options]);
       let data={};
+      if(url==="/api/ai/text")data={provider:"offline",generative:false,handled:true,reply:"こんにちは。"};
+      if(url==="/api/ai/status")data={provider:"offline",generative:false};
       if(url==="/api/wifi/stage")data={available:true,state:pending?"pending":"idle",flash_commit_enabled:false};
       if(url==="/api/wifi/upsert"||url==="/api/wifi/remove"){pending=true;data={staged:true,persistent:false,flash_commit_enabled:false};}
       if(url==="/api/wifi/cancel"){pending=false;data={cancelled:true,persistent:false};}
@@ -67,7 +69,7 @@ test("five stackchan-super categories switch independently of API and auth",()=>
 });
 test("unimplemented feature buttons are explicitly disabled",()=>{
   const pending=[...html.matchAll(/<section class="pending">[\s\S]*?<\/section>/g)];
-  assert.ok(pending.length>=7);
+  assert.ok(pending.length>=5);
   for(const [section] of pending)assert.match(section,/<button type="button" disabled>/);
   const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size,ids.length);
@@ -100,4 +102,26 @@ test("monitor panel follows original IDs and unsupported controls stay disabled"
   assert.equal(elements.get("monitorState").textContent,"停止中");
   assert.equal(elements.get("monitorSpeak").disabled,true);
   assert.equal(calls.length,0);
+});
+
+test("offline conversation requires authentication and sends one bounded request",async()=>{
+  const {elements,calls,ctx}=browser();
+  const prompt=elements.get("aiPrompt");
+  assert.equal(elements.get("aiSend").disabled,true);
+  prompt.value="こんにちは";
+  await elements.get("aiSend").click();
+  assert.equal(calls.length,0);
+  vm.runInContext('authenticated=true;token="0123456789abcdef0123456789abcdef";controls()',ctx);
+  prompt.value="あ".repeat(65);
+  await elements.get("aiSend").click();
+  assert.equal(calls.length,0);
+  prompt.value="こんにちは";
+  await elements.get("aiSend").click();
+  assert.equal(calls[0][0],"/api/ai/text");
+  assert.equal(calls[0][1].body,"こんにちは");
+  assert.equal(prompt.value,"");
+  assert.equal(elements.get("aiReply").textContent,"こんにちは。");
+  await elements.get("aiCheck").click();
+  assert.equal(calls[1][0],"/api/ai/status");
+  assert.match(elements.get("aiStatus").textContent,/クラウド未接続/);
 });
