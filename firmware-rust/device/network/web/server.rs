@@ -75,6 +75,7 @@ async fn handle(socket:&mut TcpSocket<'_>, request:&[u8]) {
         Ok(Route::Index) => reply(socket,"200 OK","text/html; charset=utf-8",INDEX).await,
         Ok(Route::Css) => reply(socket,"200 OK","text/css; charset=utf-8",CSS).await,
         Ok(Route::Js) => reply(socket,"200 OK","text/javascript; charset=utf-8",JS).await,
+        Ok(Route::Capabilities)=>reply(socket,"200 OK",json,api::CAPABILITIES).await,
         Ok(Route::AiStatus) => reply(socket,"200 OK",json,
             "{\"provider\":\"offline\",\"generative\":false,\"xiaozhi\":false,\"gemini\":false,\"ollama\":false,\"stt\":false,\"tts\":false}").await,
         Ok(Route::AiText) => {
