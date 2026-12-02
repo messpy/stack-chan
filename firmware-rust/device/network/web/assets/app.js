@@ -5,7 +5,7 @@ let wifiAvailable=false,wifiState="unknown";
 const buttons=[...document.querySelectorAll("[data-emotion]")];
 const headButtons=[...document.querySelectorAll("[data-head]")];
 const names={neutral:"通常",happy:"笑顔",angry:"怒り",sad:"悲しい",sleepy:"眠い",unconfirmed:"未確認"};
-function controls(){cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
+function controls(){aiControls();cameraControls();wifiControls();buttons.forEach(b=>b.disabled=busy||!authenticated);$("connect").disabled=busy;$("micRecord").disabled=busy||!authenticated||!micReady;$("micClear").disabled=busy||!authenticated||!micCaptured;$("micWav").disabled=busy||!authenticated||!micCaptured;$("irLearn").disabled=busy||!authenticated||!irReady;$("irClear").disabled=busy||!authenticated||!irReady;$("irSend").disabled=busy||!authenticated||!irReady||!irStored;headButtons.forEach(b=>b.disabled=busy||!authenticated||!headReady||!monitorActive||(cameraRunning&&(!cameraLastFrameAt||Date.now()-cameraLastFrameAt>3000)));for(const id of ["timerStart","timerStop"])$(id).disabled=busy||!authenticated;for(const id of ["volumeApply","soundTest"])$(id).disabled=busy||!authenticated||!speaker;}
 function wifiControls(){
   const editable=authenticated&&!busy&&wifiAvailable&&["idle","saved","failed"].includes(wifiState);
   for(const id of ["wifiSsid","wifiPassword","wifiUpsert","wifiRemove"])$(id).disabled=!editable;
@@ -228,3 +228,30 @@ $("monitorEnd").addEventListener("click",endMonitor);
 $("liveStart").addEventListener("click",cameraLoop);
 $("liveStop").addEventListener("click",()=>stopCamera());
 document.addEventListener?.("visibilitychange",()=>{if(document.hidden)endMonitor();});
+
+function aiControls(){
+  for(const id of ["aiPrompt","aiSend","aiCheck"])$(id).disabled=busy||!authenticated;
+}
+$("aiCheck").addEventListener("click",()=>{
+  if(!authenticated||busy)return;
+  return run(async()=>{
+    const state=await request("/api/ai/status");
+    $("aiStatus").textContent=state.provider==="offline"&&state.generative===false?"オフライン定型応答・クラウド未接続":"状態不明";
+  });
+});
+$("aiSend").addEventListener("click",()=>{
+  if(!authenticated||busy)return;
+  const prompt=$("aiPrompt").value.trim();
+  if(!prompt||new TextEncoder().encode(prompt).length>192||/[\u0000-\u001f\u007f-\u009f]/u.test(prompt)){
+    $("aiReply").textContent="192バイト以内のメッセージを入力してください";return;
+  }
+  $("aiPrompt").value="";
+  $("aiReply").textContent="本体で処理中…";
+  return run(async()=>{
+    try{
+      const result=await request("/api/ai/text","POST",prompt);
+      if(result.provider!=="offline"||result.generative!==false||typeof result.reply!=="string")throw new Error("unexpected AI response");
+      $("aiReply").textContent=result.reply;
+    }catch(error){$("aiReply").textContent="応答を取得できませんでした";throw error;}
+  });
+});
