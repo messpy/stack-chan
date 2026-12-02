@@ -143,7 +143,6 @@ async fn commit_reset(store:&mut Option<crate::storage::SettingsStore>){
     match crate::storage::request::save_after_shutdown(store){
         Ok(())=>{
             info!("[storage] state=saved_verified reboot=true");
-            embassy_time::Timer::after(embassy_time::Duration::from_millis(200)).await;
             esp_hal::system::software_reset();
         },
         Err(_)=>warn!("[storage] state=failed reason=flash_commit"),
