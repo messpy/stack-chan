@@ -18,6 +18,14 @@ impl Sounds{
     pub fn select(&mut self,kind:Option<Kind>,tone:Tone){if kind!=Some(Kind::Alarm){self.timer=tone;}if kind!=Some(Kind::Timer){self.alarm=tone;}}
     pub fn get(self,kind:Kind)->Tone{match kind{Kind::Timer=>self.timer,Kind::Alarm=>self.alarm}}
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct SavedAlarm{pub hour:u8,pub minute:u8,pub daily:bool,pub due:i64}
+impl SavedAlarm{
+    pub fn valid(self)->bool{
+        self.hour<24&&self.minute<60&&(1_700_000_000_000..4_102_531_200_000).contains(&self.due)
+        &&self.due%60_000==0&&crate::system::clock::japanese_clock(self.due)==Ok((self.hour,self.minute))
+    }
+}
 enum Entry{Timer(Controller),Alarm(Alarm)}
 struct Job{id:u32,entry:Entry}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -33,6 +41,22 @@ pub struct Scheduler{slots:[Option<Job>;CAPACITY],next_id:u32,cursor:usize}
 impl Scheduler{
     pub const fn new()->Self{Self{slots:[const{None};CAPACITY],next_id:1,cursor:0}}
     pub fn rows(&self,now:u64)->[Option<Row>;CAPACITY]{core::array::from_fn(|i|self.slots[i].as_ref().map(|j|j.row(now)))}
+    pub fn saved_alarms(&self)->[Option<SavedAlarm>;CAPACITY]{
+        let mut out=[None;CAPACITY];let mut n=0;
+        for j in self.slots.iter().flatten(){if let Entry::Alarm(a)=&j.entry{if let Some(due)=a.due{
+            out[n]=Some(SavedAlarm{hour:a.hour,minute:a.minute,daily:a.daily,due});n+=1;
+        }}}
+        out
+    }
+    /// Restore absolute due times. No stale once alarm is re-armed for tomorrow.
+    pub fn restore_alarms(&mut self,records:[Option<SavedAlarm>;CAPACITY],epoch:Option<i64>){
+        for r in records.into_iter().flatten(){
+            if !r.valid(){continue;}
+            let due=match epoch{Some(now) if r.due<=now=>{if !r.daily{continue;}match next_daily_due(now,r.hour,r.minute){Ok(d)=>d,Err(_)=>continue}},_=>r.due};
+            let mut a=Alarm::new();a.hour=r.hour;a.minute=r.minute;a.daily=r.daily;a.due=Some(due);
+            let _=self.insert(Entry::Alarm(a));
+        }
+    }
     pub fn count(&self)->usize{self.slots.iter().flatten().count()}
     fn insert(&mut self,entry:Entry)->Result<u32,Error>{
         let slot=self.slots.iter_mut().find(|s|s.is_none()).ok_or(Error::Busy)?;
@@ -64,3 +88,7 @@ use super::*;
 #[test]fn shared_capacity_and_daily(){let mut s=Scheduler::new();let epoch=1_800_000_000_000;let due=next_daily_due(epoch,7,0).unwrap();s.alarm(epoch,7,0,true).unwrap();for _ in 1..CAPACITY{s.timer(0,10).unwrap();}assert_eq!(s.timer(0,10),Err(Error::Busy));assert!(s.tick(Some(due),10000).is_some());assert!(s.tick(Some(due),12000).is_some());s.stop_ringing();assert_eq!(s.count(),1);assert!(!s.ringing());assert_eq!(s.tick(Some(due+86_400_000),13000),Some(Kind::Alarm));}
 #[test]fn sounds_shared_or_separate(){let mut s=Sounds::new();s.select(None,Tone::Low);s.select(Some(Kind::Timer),Tone::High);assert_eq!(s.get(Kind::Timer),Tone::High);assert_eq!(s.get(Kind::Alarm),Tone::Low);}
 }
+#[cfg(test)]mod restore_tests{use super::*;
+#[test]fn restore_does_not_rearm_expired_once(){
+let epoch=1_800_000_000_000;let mut a=Scheduler::new();a.alarm(epoch,7,0,false).unwrap();a.alarm(epoch,8,0,true).unwrap();let saved=a.saved_alarms();let mut b=Scheduler::new();b.restore_alarms(saved,Some(epoch+86_400_000));assert_eq!(b.count(),1);assert!(b.saved_alarms()[0].unwrap().daily);
+}}
