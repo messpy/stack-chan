@@ -1,5 +1,6 @@
 //! Local application state and hardware adapters.
 pub mod sound;
+pub mod upload;
 mod touch;
 pub mod head;
 pub mod ir;
@@ -52,7 +53,7 @@ pub fn references_sound_name(name: &str) -> bool {
 }
 pub fn save_safe()->bool{
     let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
-    local&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
+    local&&!upload::active()&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
     &&!matches!(head::status().0,head::State::Queued|head::State::Commanded)
     &&!matches!(ir::status().0,ir::State::Learning|ir::State::Sending)
     &&!matches!(mic::status().0,mic::State::Queued|mic::State::Recording)

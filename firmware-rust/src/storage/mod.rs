@@ -207,3 +207,5 @@ pub mod sdcard;
 pub mod multi;
 
 pub mod fat32;
+
+pub mod sd_upload;

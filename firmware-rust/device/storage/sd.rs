@@ -88,43 +88,48 @@ impl<'a,T:SharedBus> SharedCardBlocks<'a,T>{
     pub fn new(card:&'a Card,bus:&'a mut T)->Self{Self{card,bus,started:embassy_time::Instant::now()}}
 }
 impl<T: SharedBus> SharedCardBlocks<'_, T> {
-    pub fn replace_directory_sector(&mut self, plan: &stackchan_super_core::storage::fat32::RenameSector)
-        -> Result<(), sdcard::Error>
+    fn access<R>(&mut self, operation: impl FnOnce(&Card, &mut T) -> Result<R, sdcard::Error>)
+        -> Result<R, sdcard::Error>
     {
-        let mut check = [0; 512];
-        self.read(plan.lba, &mut check)?;
-        if check != plan.before {
-            return Err(sdcard::Error::Io);
+        if self.started.elapsed().as_millis() >= 150 {
+            return Err(sdcard::Error::Timeout);
         }
         if let Err(error) = self.bus.acquire_sd() {
             let _ = self.bus.release_sd();
             return Err(error);
         }
-        let write = self.card.write_block(self.bus, plan.lba, &plan.after);
+        let result = operation(self.card, self.bus);
+        let deselect = self.bus.select(false);
         let restore = self.bus.release_sd();
-        write.and(restore)?;
-        // A fresh adapter gives the readback its own deadline.
-        let mut reader = SharedCardBlocks::new(self.card, self.bus);
-        reader.read(plan.lba, &mut check)?;
-        if check != plan.after { return Err(sdcard::Error::Io); }
+        let value = result?;
+        deselect.and(restore)?;
+        Ok(value)
+    }
+
+    pub fn cid(&mut self) -> Result<[u8; 16], sdcard::Error> {
+        self.access(|card, bus| card.read_cid(bus))
+    }
+
+    pub fn write_verified(&mut self, lba: u32, after: &[u8; 512]) -> Result<(), sdcard::Error> {
+        self.access(|card, bus| card.write_block(bus, lba, after))?;
+        let mut check = [0; 512];
+        SharedCardBlocks::new(self.card, self.bus).read(lba, &mut check)?;
+        if &check != after { return Err(sdcard::Error::Io); }
         Ok(())
     }
+
+    pub fn replace_directory_sector(&mut self, plan: &stackchan_super_core::storage::fat32::RenameSector)
+        -> Result<(), sdcard::Error>
+    {
+        let mut check = [0; 512];
+        self.read(plan.lba, &mut check)?;
+        if check != plan.before { return Err(sdcard::Error::Io); }
+        self.write_verified(plan.lba, &plan.after)
+    }
 }
-impl<T:SharedBus> Blocks for SharedCardBlocks<'_,T>{
-    fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),sdcard::Error>{
-        // Keep a malformed or very large directory from monopolizing core 0.
-        if self.started.elapsed().as_millis() >= 150 {
-            return Err(sdcard::Error::Timeout);
-        }
-        if let Err(error)=self.bus.acquire_sd(){
-            // Acquisition may have changed routing before failing.
-            // The owner must support restoration after partial acquisition.
-            let _=self.bus.release_sd();
-            return Err(error);
-        }
-        let read=self.card.read_block(self.bus,lba,out);
-        let deselect=self.bus.select(false);
-        let restore=self.bus.release_sd();
-        read.and(deselect).and(restore)
+
+impl<T: SharedBus> Blocks for SharedCardBlocks<'_, T> {
+    fn read(&mut self, lba: u32, out: &mut [u8; 512]) -> Result<(), sdcard::Error> {
+        self.access(|card, bus| card.read_block(bus, lba, out))
     }
 }

@@ -109,6 +109,27 @@ impl Card {
             if data_crc(out)!=crc{return Err(Error::Crc)} Ok(())
         })
     }
+    pub fn read_cid(&self, spi: &mut impl Spi) -> Result<[u8; 16], Error> {
+        transaction(spi, |s| {
+            if command(s, 10, 0)? != 0 { return Err(Error::Response); }
+            for _ in 0..10000 {
+                if s.data_wait_expired() { return Err(Error::Timeout); }
+                match s.transfer(0xff)? {
+                    0xff => {}
+                    0xfe => {
+                        let mut cid = [0; 16];
+                        s.read_bytes(&mut cid)?;
+                        let crc = u16::from_be_bytes([s.transfer(0xff)?, s.transfer(0xff)?]);
+                        if data_crc(&cid) != crc { return Err(Error::Crc); }
+                        return Ok(cid);
+                    }
+                    _ => return Err(Error::Response),
+                }
+            }
+            Err(Error::Timeout)
+        })
+    }
+
     pub fn write_block(&self, spi: &mut impl Spi, lba: u32, data: &[u8; 512]) -> Result<(), Error> {
         let arg = self.argument(lba)?;
         transaction(spi, |s| {

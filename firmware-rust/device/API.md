@@ -214,3 +214,17 @@ Success returns `{"renamed":true}` after sector readback. The operation
 preserves the FAT short alias and file contents. It refuses collisions,
 referenced filenames, and changes requiring more than one directory sector.
 If write verification fails, list the directory before retrying.
+
+### Upload files to FAT32 over authenticated USB
+
+Start with `POST /api/sd/upload/start`, providing `name` (final basename),
+`size` (file bytes, maximum 4,294,967,295), and optional `file` (an existing
+SD directory, default `/sd`). The reply contains the effective `name`,
+`cursor`, and `offset: 0`. Leading non-ASCII names receive `file-`.
+
+Send `POST /api/sd/upload/chunk` with that cursor, the acknowledged byte
+`offset`, and standard Base64 `data` for up to 2,048 bytes. Wait for each
+acknowledgment. Finish with `POST /api/sd/upload/finish`, sending the cursor
+and unsigned `crc32` of the complete decoded file. Success returns
+`{"saved":true}`. To cancel use `POST /api/sd/upload/abort` and the cursor.
+There is no automatic retry of a write or ambiguous finish.

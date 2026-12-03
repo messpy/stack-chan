@@ -26,7 +26,7 @@ def main():
     tasks = board / "src/tasks/mod.rs"
     touch = board / "src/tasks/input.rs"
     m = replace_once(manifest.read_text(), '[dependencies]\n',
-                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\nembassy-sync = "0.8"\nserde = { version = "1", default-features = false, features = ["derive"] }\nserde-json-core = "0.6"\n')
+                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\nembassy-sync = "0.8"\nlamfat = { version = "=0.4.2", default-features = false, features = ["alloc", "lfn", "unicode"] }\nbase64 = { version = "=0.22.1", default-features = false }\nserde = { version = "1", default-features = false, features = ["derive"] }\nserde-json-core = "0.6"\n')
     # Shared SPI and circular I2S use the audited HAL API and DMA semantics.
     m = replace_once(m, 'esp-hal = { version = "1.1",',
                      'esp-hal = { version = "=1.1.2",')

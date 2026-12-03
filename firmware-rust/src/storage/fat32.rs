@@ -6,7 +6,7 @@ pub trait Blocks {
     fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),Error>;
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct Volume {fat:u32,data:u32,end:u32,clusters:u32,spc:u32,root:u32}
+pub struct Volume {base:u32,fat:u32,data:u32,end:u32,clusters:u32,spc:u32,root:u32}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct File {pub first:u32,pub size:u32}
 fn le16(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
@@ -29,8 +29,12 @@ impl Volume {
         let fat=base.checked_add(reserved).and_then(|n|n.checked_add(active.checked_mul(fat_len)?)).ok_or(Error::Address)?;
         let data=base.checked_add(reserved).and_then(|n|n.checked_add(fats.checked_mul(fat_len)?)).ok_or(Error::Address)?;
         let spc=u32::from(b[13]);
-        Ok(Self{fat,data,end,clusters:(end-data)/spc,spc,root:le32(&b,44)})
+        Ok(Self{base,fat,data,end,clusters:(end-data)/spc,spc,root:le32(&b,44)})
     }
+    pub fn partition(&self) -> (u32, u32) {
+        (self.base, self.end - self.base)
+    }
+
     fn valid(&self,c:u32)->bool{c>=2&&c<self.clusters+2}
     fn sector(&self,c:u32,within:u32)->Result<u32,Error>{
         if !self.valid(c)||within>=self.spc{return Err(Error::Address)}

@@ -17,6 +17,8 @@ import urllib.error
 BASE = "http://192.168.4.1"
 JST = dt.timezone(dt.timedelta(hours=9))
 MAX_BODY = 8192
+UPLOAD_CHUNK_BYTES = 2048
+UPLOAD_FRAME_BYTES = 3072
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -51,15 +53,18 @@ class UsbDevice:
         self.token=token
         self.serial=serial.Serial(port,115200,timeout=0.2,write_timeout=2,exclusive=True)
         self.ident=secrets.randbelow(2**31)
-    def call(self,path,method="GET",*,file=None,cursor=None,name=None):
+    def call(self,path,method="GET",*,file=None,cursor=None,name=None,size=None,offset=None,data=None,crc32=None):
         import time
         self.ident=(self.ident+1)%2**32
         request={"id":self.ident,"token":self.token,"method":method,"path":path}
-        if file is not None:request["file"]=file
-        if cursor is not None:request["cursor"]=cursor
-        if name is not None:request["name"]=name
+        for key, value in (("file", file), ("cursor", cursor), ("name", name), ("size", size),
+                           ("offset", offset), ("data", data), ("crc32", crc32)):
+            if value is not None:
+                request[key] = value
         payload=json.dumps(request,ensure_ascii=False,separators=(",",":")).encode("utf-8")+b"\n"
-        if len(payload)>512:raise ValueError("USB request too large")
+        limit = UPLOAD_FRAME_BYTES if path == "/api/sd/upload/chunk" else 512
+        if len(payload) > limit:
+            raise ValueError("USB request too large")
         try:
             if self.serial.write(payload)!=len(payload):raise RuntimeError("USB short write; inspect state before retrying")
             self.serial.flush()
@@ -282,18 +287,89 @@ def sd_audio_list(device, start="/sd"):
             page = device.call("/api/sd/audio", cursor=cursor)
     return {"files": files}
 
+def upload_stream(device, stream, size, directory, name):
+    import base64
+    import time
+    import zlib
+
+    if not 0 <= size <= 0xffffffff:
+        raise ValueError("file exceeds the FAT32 file size limit")
+    start = device.call("/api/sd/upload/start", "POST", file=directory, name=name, size=size)
+    cursor = integer(start.get("cursor"), 0, 0xffffffff)
+    offset = 0
+    checksum = 0
+    finishing = False
+    try:
+        saved_name = start.get("name")
+        expected_name = name if name[0].isascii() else f"file-{name}"
+        if start.get("offset") != 0 or saved_name != expected_name:
+            raise RuntimeError("invalid upload start acknowledgment")
+        while chunk := stream.read(UPLOAD_CHUNK_BYTES):
+            if offset + len(chunk) > size:
+                raise RuntimeError("local file grew during upload")
+            page = device.call("/api/sd/upload/chunk", "POST", cursor=cursor,
+                               offset=offset, data=base64.b64encode(chunk).decode("ascii"))
+            offset += len(chunk)
+            if page.get("cursor") != cursor or page.get("offset") != offset:
+                raise RuntimeError("unexpected USB upload acknowledgment")
+            checksum = zlib.crc32(chunk, checksum)
+            time.sleep(0.005)
+        if offset != size:
+            raise RuntimeError("local file shrank during upload")
+        # A lost finish reply is ambiguous. Do not abort or retry a publish.
+        finishing = True
+        result = device.call("/api/sd/upload/finish", "POST", cursor=cursor, crc32=checksum)
+        if result.get("saved") is not True:
+            raise RuntimeError("upload completion was not confirmed")
+        return {"path": f"{directory.rstrip('/')}/{saved_name}", "bytes": offset, "crc32": f"{checksum:08x}"}
+    except (OSError, ValueError, RuntimeError, KeyboardInterrupt):
+        if not finishing:
+            try:
+                device.call("/api/sd/upload/abort", "POST", cursor=cursor)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        raise
+
+
+def sd_upload(device, source, directory="/sd", name=None):
+    import subprocess
+    import tempfile
+
+    source = Path(source).expanduser()
+    name = name or source.name
+    prefix_len = 5 if name and not name[0].isascii() else 0
+    if (not name or len(name.encode("utf-8")) + prefix_len > 96 or name[0] in " ." or name[-1] in " ."
+            or any(ch in '/\\:"*?<>|' or ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in name)):
+        raise ValueError("invalid destination filename")
+    if not source.is_file():
+        raise ValueError("a local regular file is required")
+    with tempfile.TemporaryDirectory(prefix="stackchan-upload-") as tmp:
+        if source.suffix.lower() == ".mp3" and Path(name).suffix.lower() == ".wav":
+            converted = Path(tmp) / "converted.wav"
+            try:
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(source.resolve()),
+                                "-map_metadata", "-1", "-ac", "1", "-ar", "24000",
+                                "-c:a", "pcm_s16le", "-fflags", "+bitexact", str(converted)],
+                               check=True)
+            except (OSError, subprocess.CalledProcessError) as error:
+                raise RuntimeError("MP3 to WAV conversion failed") from error
+            source = converted
+        with source.open("rb") as stream:
+            return upload_stream(device, stream, os.fstat(stream.fileno()).st_size, directory, name)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer","sound-set","sound-list","sd-audio-list","sd-rename","settings-save","settings-status"))
+    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer","sound-set","sound-list","sd-audio-list","sd-rename","sd-upload","settings-save","settings-status"))
     p.add_argument("--ap-config",type=Path,default=Path.home()/".config/stackchan/rust-local-ap.json")
     p.add_argument("--usb", metavar="PORT", help="use exclusive USB RPC instead of AP")
     p.add_argument("--at", help="alarm time HH:MM JST")
     p.add_argument("--daily", action="store_true")
     p.add_argument("--id", type=int)
     p.add_argument("--seconds", type=int)
-    p.add_argument("--directory", help="start SD audio listing at this directory (default /sd)")
-    p.add_argument("--file", help="SD path for alarm-add or sd-rename")
-    p.add_argument("--name", help="new filename in the same directory for sd-rename")
+    p.add_argument("--directory", help="SD directory for listing or upload (default /sd)")
+    p.add_argument("--file", help="SD path for alarm-add or sd-rename, or a local path for sd-upload")
+    p.add_argument("--name", help="new basename for sd-rename or sd-upload")
     sound=p.add_mutually_exclusive_group()
     sound.add_argument("--alarm", help="default alarm WAV path or builtin")
     sound.add_argument("--timer", help="default timer WAV path or builtin")
@@ -301,15 +377,17 @@ def main():
     has_sound = args.alarm is not None or args.timer is not None
     if (args.mode=="sound-set") != has_sound:
         p.error("sound-set requires exactly one of --alarm or --timer")
-    if args.directory is not None and args.mode != "sd-audio-list":
-        p.error("--directory is only valid with sd-audio-list")
-    if args.file is not None and args.mode not in ("alarm-add", "sd-rename"):
-        p.error("--file is only valid with alarm-add or sd-rename")
+    if args.directory is not None and args.mode not in ("sd-audio-list", "sd-upload"):
+        p.error("--directory is only valid with sd-audio-list or sd-upload")
+    if args.file is not None and args.mode not in ("alarm-add", "sd-rename", "sd-upload"):
+        p.error("--file is only valid with alarm-add, sd-rename or sd-upload")
     if args.mode == "sd-rename" and (not args.file or not args.name):
         p.error("sd-rename requires --file and --name")
-    if args.name is not None and args.mode != "sd-rename":
-        p.error("--name is only valid with sd-rename")
-    if not args.usb and (args.file is not None or args.mode in ("sound-set","sound-list","sd-audio-list","sd-rename","settings-save","settings-status")):
+    if args.mode == "sd-upload" and not args.file:
+        p.error("sd-upload requires --file")
+    if args.name is not None and args.mode not in ("sd-rename", "sd-upload"):
+        p.error("--name is only valid with sd-rename or sd-upload")
+    if not args.usb and (args.file is not None or args.mode in ("sound-set","sound-list","sd-audio-list","sd-rename","sd-upload","settings-save","settings-status")):
         p.error("this command requires --usb PORT")
     config=private_json(args.ap_config)
     device=UsbDevice(config.get("usb_token",config.get("web_token")),args.usb) if args.usb else Device(config["web_token"])
@@ -341,6 +419,8 @@ def main():
                 result=device.call(f"/api/sound/{kind}","POST",file=value)
             elif args.mode=="sound-list":result=device.call("/api/sound")
             elif args.mode=="sd-audio-list":result=sd_audio_list(device, args.directory or "/sd")
+            elif args.mode=="sd-upload":
+                result=sd_upload(device, args.file, args.directory or "/sd", args.name)
             elif args.mode=="sd-rename":
                 result=device.call("/api/sd/audio/rename", "POST", file=args.file, name=args.name)
             elif args.mode=="settings-save":result=device.call("/api/settings/save","POST")

@@ -64,6 +64,38 @@ impl DisplayTy {
         *lcd_ready = bus.restored;
         result
     }
+    /// Wait for any in-flight LCD DMA before a synchronous filesystem step.
+    /// The upload task does not yield again during that step.
+    pub(crate) async fn wait_for_sd(&self) {
+        drop(self.0.lock().await);
+    }
+
+    fn upload_io<R>(&self, operation: impl FnOnce(&mut SharedCardBlocks<'_, SdPort<'_>>) -> Result<R, SdError>)
+        -> Result<R, SdError>
+    {
+        let mut owner = self.0.try_lock().map_err(|_| SdError::Io)?;
+        let DisplayBus { lcd, sd, lcd_ready } = &mut *owner;
+        if !*lcd_ready { return Err(SdError::Io); }
+        let (card, cs) = sd.as_mut().ok_or(SdError::Io)?;
+        let mut port = SdPort::new(lcd, cs);
+        let result = operation(&mut SharedCardBlocks::new(card, &mut port));
+        *lcd_ready = port.restored;
+        result
+    }
+
+    pub(crate) fn sd_cid(&self) -> Result<[u8; 16], SdError> {
+        self.upload_io(|io| io.cid())
+    }
+
+    pub(crate) fn upload_read(&self, lba: u32, out: &mut [u8; 512]) -> Result<(), SdError> {
+        use stackchan_super_core::storage::fat32::Blocks;
+        self.upload_io(|io| io.read(lba, out))
+    }
+
+    pub(crate) fn upload_write(&self, lba: u32, data: &[u8; 512]) -> Result<(), SdError> {
+        self.upload_io(|io| io.write_verified(lba, data))
+    }
+
     pub async fn rename_sd_audio(&self, source: &str, new_name: &str) -> Result<(), &'static str> {
         let mut owner = self.0.lock().await;
         if crate::storage::request::commit_requested() || !crate::runtime::save_safe() {

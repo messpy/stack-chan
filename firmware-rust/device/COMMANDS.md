@@ -30,6 +30,26 @@ sc sd-audio-list --directory /sd/music
 対応する。MP3 は一覧に表示されるが、アラーム・タイマー再生は対応する
 WAV のみ。現在の音声設定は、従来どおり `sc sound-list` で確認する。
 
+## USB でファイルを SD カードへ送る
+
+```bash
+sc sd-upload --file ~/work/photo.jpg
+sc sd-upload --file ~/work/memo.txt --name 今日のメモ.txt
+sc sd-upload --file ~/work/movie.mp4 --directory /sd/AUDIO
+sc sd-upload --file ~/work/スーパーニシテ.mp3 --directory /sd/stackchan --name Supernisite.wav
+```
+
+既定では SD のルート `/sd` に入力名で保存する。`--directory` には
+既存のフォルダーを指定する。`--name` は転送開始時に適用される。
+名前の先頭が非 ASCII 文字の場合、本体が `file-` を付ける。
+MP3 の保存名を `.wav` に指定すると、PC 側の ffmpeg がアラーム用
+24 kHz・モノラル・16-bit PCM WAV に変換する。画像・テキスト・動画は
+そのまま保存する。
+
+同名ファイルがある場合は停止する。サイズと CRC32 を照合してから
+最終名で公開する。USB が切れた場合は、一時ファイルが残ることがある。
+完了応答だけを取り逃した場合は再送する前に SD を確認する。
+
 ## SD 上の音声を改名する
 
 ```bash

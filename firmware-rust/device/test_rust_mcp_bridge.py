@@ -140,4 +140,43 @@ class SDFilesTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cursor repeated"):
             bridge.sd_audio_list(device)
 
+class SDUploadTests(unittest.TestCase):
+    def test_stream_sends_bounded_ordered_chunks_and_final_name(self):
+        import base64
+        import io
+        import zlib
+
+        data = bytes(range(256)) * 17
+        device = mock.Mock()
+        device.call.side_effect = [
+            {"cursor": 99, "offset": 0, "name": "file-動画.mp4"},
+            {"cursor": 99, "offset": 2048},
+            {"cursor": 99, "offset": 4096},
+            {"cursor": 99, "offset": 4352},
+            {"saved": True},
+        ]
+        result = bridge.upload_stream(device, io.BytesIO(data), len(data), "/sd", "動画.mp4")
+        self.assertEqual(result["path"], "/sd/file-動画.mp4")
+        self.assertEqual(result["bytes"], len(data))
+        calls = device.call.call_args_list
+        self.assertEqual(calls[0], mock.call("/api/sd/upload/start", "POST",
+                                            file="/sd", name="動画.mp4", size=len(data)))
+        self.assertEqual([call.kwargs["offset"] for call in calls[1:-1]], [0, 2048, 4096])
+        self.assertEqual(b"".join(base64.b64decode(call.kwargs["data"]) for call in calls[1:-1]), data)
+        self.assertEqual(calls[-1], mock.call("/api/sd/upload/finish", "POST", cursor=99, crc32=zlib.crc32(data)))
+
+    def test_interruption_aborts_but_ambiguous_finish_does_not_retry(self):
+        import io
+        for fail_at_finish in (False, True):
+            device = mock.Mock()
+            responses = [{"cursor": 99, "offset": 0, "name": "note.txt"}]
+            if fail_at_finish:
+                responses += [{"cursor": 99, "offset": 2}]
+            responses += [RuntimeError("USB timeout")]
+            device.call.side_effect = responses + [{"aborted": True}]
+            with self.assertRaisesRegex(RuntimeError, "USB timeout"):
+                bridge.upload_stream(device, io.BytesIO(b"ok"), 2, "/sd", "note.txt")
+            last = device.call.call_args.args[0]
+            self.assertEqual(last, "/api/sd/upload/finish" if fail_at_finish else "/api/sd/upload/abort")
+
 if __name__=="__main__":unittest.main()

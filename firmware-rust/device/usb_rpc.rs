@@ -11,17 +11,46 @@ use stackchan_super_core::storage::{fat32::{Directory, DirectoryStep, Entry, Vol
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request<'a> {
-    id: u32,
+pub(crate) struct Request<'a> {
+    pub(crate) id: u32,
     token: &'a str,
-    method: &'a str,
-    path: &'a str,
+    pub(crate) method: &'a str,
+    pub(crate) path: &'a str,
     #[serde(default)]
-    file: Option<&'a str>,
+    pub(crate) file: Option<&'a str>,
     #[serde(default)]
-    cursor: Option<u32>,
+    pub(crate) cursor: Option<u32>,
     #[serde(default)]
-    name: Option<&'a str>,
+    pub(crate) name: Option<&'a str>,
+    #[serde(default)]
+    pub(crate) size: Option<u32>,
+    #[serde(default)]
+    pub(crate) offset: Option<u32>,
+    #[serde(default)]
+    pub(crate) data: Option<&'a str>,
+    #[serde(default)]
+    pub(crate) crc32: Option<u32>,
+}
+
+pub(crate) fn parse(line: &[u8]) -> Option<Request<'_>> {
+    let (request, used) = serde_json_core::from_slice::<Request<'_>>(line).ok()?;
+    line[used..].iter().all(|byte| byte.is_ascii_whitespace()).then_some(request)
+}
+
+pub(crate) fn authenticated(req: &Request<'_>) -> bool {
+    web::token_matches(config::USB_TOKEN, req.token)
+}
+
+pub(crate) fn reply(id: u32, body: &str) {
+    esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}", id, body);
+}
+
+pub(crate) fn reply_error(id: Option<u32>, error: &str) {
+    if let Some(id) = id {
+        esp_println::println!("\n@SC {{\"id\":{},\"ok\":false,\"error\":\"{}\"}}", id, error);
+    } else {
+        esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"{}\"}}", error);
+    }
 }
 
 fn action(cmd: Command) -> Result<String<1536>, &'static str> {
@@ -131,8 +160,11 @@ async fn dispatch(req: &Request<'_>, display: &DisplayTy, listing: &mut Listing)
         req.token.len()!=32 || !req.token.bytes().all(|b|b.is_ascii_hexdigit()) {
         return Err("invalid_request");
     }
-    if !web::token_matches(config::USB_TOKEN, req.token) {
+    if !authenticated(req) {
         return Err("request_rejected");
+    }
+    if req.size.is_some() || req.offset.is_some() || req.data.is_some() || req.crc32.is_some() {
+        return Err("upload_not_active");
     }
     if (req.method, req.path) == ("POST", "/api/sd/audio/rename") {
         if req.cursor.is_some() { return Err("invalid_cursor"); }
@@ -220,26 +252,36 @@ async fn dispatch(req: &Request<'_>, display: &DisplayTy, listing: &mut Listing)
     Ok(out)
 }
 
-async fn process(line:&[u8], display: &DisplayTy, listing: &mut Listing){
+async fn process(line: &[u8], display: &DisplayTy, listing: &mut Listing,
+    usb: &mut UsbSerialJtag<'_, esp_hal::Blocking>)
+{
     log::info!("[usb-rpc] phase=parse");
-    match serde_json_core::from_slice::<Request<'_>>(line){
-        Ok((req,used)) if line[used..].iter().all(|b|b.is_ascii_whitespace())=>{
-            log::info!("[usb-rpc] phase=dispatch id={}",req.id);
-            match dispatch(&req, display, listing).await{
-                Ok(body)=>{
-                    log::info!("[usb-rpc] phase=reply id={} ok=true body_bytes={}",req.id,body.len());
-                    esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}",req.id,body);
-                },
-                Err(e)=>{
-                    log::warn!("[usb-rpc] phase=reply id={} error={}",req.id,e);
-                    esp_println::println!("\n@SC {{\"id\":{},\"ok\":false,\"error\":\"{}\"}}",req.id,e);
-                },
+    if let Some(req) = parse(line) {
+        log::info!("[usb-rpc] phase=dispatch id={}",req.id);
+        if (req.method, req.path) == ("POST", "/api/sd/upload/start") {
+            if !authenticated(&req) {
+                reply_error(Some(req.id), "request_rejected");
+            } else {
+                listing.directory = None;
+                if let Err(error) = runtime::upload::receive(&req, display, usb).await {
+                    reply_error(Some(req.id), error);
+                }
             }
-        },
-        _=>{
-            log::warn!("[usb-rpc] phase=reply error=invalid_json");
-            esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"invalid_json\"}}");
-        },
+            return;
+        }
+        match dispatch(&req, display, listing).await {
+            Ok(body) => {
+                log::info!("[usb-rpc] phase=reply id={} ok=true body_bytes={}",req.id,body.len());
+                reply(req.id, &body);
+            }
+            Err(error) => {
+                log::warn!("[usb-rpc] phase=reply id={} error={}",req.id,error);
+                reply_error(Some(req.id), error);
+            }
+        }
+    } else {
+        log::warn!("[usb-rpc] phase=reply error=invalid_json");
+        reply_error(None, "invalid_json");
     }
     log::info!("[usb-rpc] phase=printer_returned");
 }
@@ -268,7 +310,7 @@ pub async fn run(peripheral:USB_DEVICE<'static>, display: &'static DisplayTy){
             if byte==b'\n'{
                 if discard || !line.is_empty(){frames=frames.saturating_add(1);}
                 if discard{esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"frame_too_large\"}}");}
-                else if !line.is_empty(){process(&line, display, &mut listing).await;}
+                else if !line.is_empty(){process(&line, display, &mut listing, &mut usb).await;}
                 line.clear();discard=false;
             }else if !discard && line.push(byte).is_err(){line.clear();discard=true;}
         }
