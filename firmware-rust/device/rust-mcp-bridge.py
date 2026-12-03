@@ -237,11 +237,15 @@ def serve(device,token):
 
 def sd_audio_list(device, start="/sd"):
     """Walk directories through the authenticated read-only FAT RPC."""
+    import time
+
     todo = [start.rstrip("/")]
     files = []
     pages = 0
     while todo:
         directory = todo.pop()
+        if pages:
+            time.sleep(0.16)
         page = device.call("/api/sd/audio", file=directory)
         seen = set()
         while True:
@@ -272,6 +276,8 @@ def sd_audio_list(device, start="/sd"):
             if cursor in seen:
                 raise RuntimeError("SD directory cursor repeated")
             seen.add(cursor)
+            # Space out read-only requests so the serial printer drains each page.
+            time.sleep(0.16)
             page = device.call("/api/sd/audio", cursor=cursor)
     return {"files": files}
 
