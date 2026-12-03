@@ -95,6 +95,8 @@ def main():
     shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
     shutil.copy2(root / "device/api.rs", board / "src/api.rs")
     shutil.copy2(root / "device/usb_rpc.rs", board / "src/usb_rpc.rs")
+    shutil.copy2(root / "device/sound_path.rs", board / "src/sound_path.rs")
+    shutil.copy2(root / "device/sound_selection.rs", board / "src/sound_selection.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")
     shutil.copytree(root / "device/network", board / "src/network")
     shutil.copytree(root / "device/runtime", board / "src/runtime")
