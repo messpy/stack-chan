@@ -286,7 +286,7 @@ Closing AP without a usable STA return switches to unconnected STA (radio remain
 ## Integrated local Rust update (supersedes earlier face-only instructions)
 Run from the dedicated Rust checkout with the ESP Xtensa toolchain installed.
 
-    bash firmware-rust/device/update-cores3.sh --write --yes --pr131 --local-ap --provision-settings
+    bash firmware-rust/device/update-cores3.sh --write --yes --pr131 --local-ap
 
 The updater fetches PR #131 from messpy, exports the fetched commit for the
 tests and build, and keeps the working checkout in place. Add `--commit`
@@ -295,13 +295,11 @@ local identity backups under `~/Stackchan_Projects/rust-backups`, then matches
 both the USB serial identity and the ROM chip MAC. Backup discovery fails if
 verified backups disagree or no independent identity is available.
 
-Routine updates retain the affected app sectors and verify the new image
-and preserved partition table without taking another full backup.
-`--provision-settings` takes a fresh, double-read verified full backup only
-when the dedicated partition is missing. Provisioning requires the exact
-legacy layout and an erased reserved range. Existing settings are preserved.
-An independently known MAC can also be passed to the lower-level workflow
-when an initial recovery backup is needed.
+Routine updates preserve existing settings at their recorded offset. The
+runtime and backup tools recognize the original aligned tail entries and
+the historically provisioned entry at `0xff9000`. The updater refuses to
+program a new settings partition while ownership of the legacy tail is
+unverified. An erased sector alone cannot establish ownership.
 
 The private `--local-ap` profile starts with Wi-Fi off. After SHA256-verified
 readback the updater resets via USB and checks ordered startup and progressing

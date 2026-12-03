@@ -26,7 +26,19 @@ LEGACY_CORES3 = (
     ("storage", 1, 0x82, 0xfe0000, 0x10000, 0),
 )
 
+# Preserve the legacy aligned layouts and the historically provisioned offset.
 SETTINGS_ENTRY = ("scsettings", 1, 0x40, 0xff0000, 0x2000, 0)
+SETTINGS_ENTRIES = (
+    ("scsettings", 1, 0x40, 0xff9000, 0x2000, 0),
+    *(("scsettings", 1, 0x40, offset, 0x2000, 0)
+      for offset in range(0xff0000, 0x1000000, 0x2000)),
+)
+LEGACY_LAYOUTS = (LEGACY_CORES3, *(LEGACY_CORES3 + (entry,) for entry in SETTINGS_ENTRIES))
+
+
+def pack_entry(row):
+    name, kind, subtype, offset, size, flags = row
+    return struct.pack("<HBBII16sI", 0x50aa, kind, subtype, offset, size, name.encode("ascii"), flags)
 
 def partition_table(blob, flash_size):
     if len(blob) != 0x1000:
@@ -44,8 +56,10 @@ def partition_table(blob, flash_size):
             break
         if entry == b"\xff" * 32:
             actual = tuple((e["label"], e["type"], e["subtype"], e["offset"], e["size"], e["flags"]) for e in entries)
-            if flash_size != 16 * 1024 * 1024 or actual not in (LEGACY_CORES3, LEGACY_CORES3 + (SETTINGS_ENTRY,)):
+            if flash_size != 16 * 1024 * 1024 or actual not in LEGACY_LAYOUTS:
                 raise ValueError("unknown checksum-less partition layout")
+            if blob[:i] != b"".join(map(pack_entry, actual)):
+                raise ValueError("noncanonical legacy partition entries")
             if blob[i:] != b"\xff" * (len(blob)-i):
                 raise ValueError("unexpected data after legacy partition table")
             verified = True

@@ -12,13 +12,12 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 
-from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
+from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRIES, SETTINGS_ENTRY, pack_entry
 from identity_from_backup import expected_mac
 from check_boot import validate as validate_boot, validate_late_capture
 
@@ -71,24 +70,43 @@ def select_app_ranges(table, image_size, read):
     return app
 
 
-def settings_table(flash):
+def settings_table(flash, supported=SETTINGS_ENTRIES):
     """Only append a dedicated entry to the exact observed legacy layout."""
-    require(len(flash)==CAPACITY, "unexpected flash capacity")
-    return settings_table_ranges(flash[0x8000:0x9000], lambda offset, size: flash[offset:offset+size])
+    require(len(flash) == CAPACITY, "unexpected flash capacity")
+    return settings_table_ranges(flash[0x8000:0x9000],
+                                 lambda offset, size: flash[offset:offset+size], supported)
 
 
-def settings_table_ranges(sector, read):
-    entries=partition_table(sector,CAPACITY)
-    rows=tuple((e["label"],e["type"],e["subtype"],e["offset"],e["size"],e["flags"]) for e in entries)
-    if rows==LEGACY_CORES3+(SETTINGS_ENTRY,):
-        return None
-    require(rows==LEGACY_CORES3 and sector[160:]==b"\xff"*(4096-160), "unsupported provisioning layout")
-    name,kind,sub,base,size,flags=SETTINGS_ENTRY
-    require(read(base, size)==b"\xff"*size,"settings target is not erased; refusing")
-    entry=struct.pack("<HBBII16sI",0x50aa,kind,sub,base,size,name.encode(),flags)
-    result=(sector[:160]+entry).ljust(4096,b"\xff")
-    partition_table(result,CAPACITY)
-    return result
+def settings_table_ranges(sector, read, supported=SETTINGS_ENTRIES):
+    entries = partition_table(sector, CAPACITY)
+    legacy = b"".join(map(pack_entry, LEGACY_CORES3))
+    for entry in supported:
+        existing = (legacy + pack_entry(entry)).ljust(SECTOR, b"\xff")
+        if sector == existing:
+            return None
+    require(not any(entry["label"] == "scsettings" for entry in entries),
+            "existing scsettings layout is not supported by the selected firmware")
+    require(sector == legacy.ljust(SECTOR, b"\xff"), "unsupported provisioning layout")
+    for entry in supported:
+        offset, size = entry[3:5]
+        if read(offset, size) == b"\xff" * size:
+            result = (legacy + pack_entry(entry)).ljust(SECTOR, b"\xff")
+            partition_table(result, CAPACITY)
+            return result
+    raise ValueError("no supported erased settings range; refusing to overwrite existing data")
+
+
+def source_settings_entries(source_root):
+    """Consult the exported revision, not the newer updater's capabilities."""
+    if source_root is None:
+        return SETTINGS_ENTRIES
+    script = source_root.resolve() / "firmware-rust/device/backup_check.py"
+    code = ("import json, runpy, sys; policy = runpy.run_path(sys.argv[1]); "
+            "print(json.dumps(policy.get('SETTINGS_ENTRIES', [policy['SETTINGS_ENTRY']])))")
+    raw = subprocess.check_output([sys.executable, "-c", code, str(script)], text=True)
+    source = {tuple(entry) for entry in json.loads(raw)}
+    return tuple(entry for entry in SETTINGS_ENTRIES if entry in source)
+
 
 def check_image(image):
     require(len(image) >= 24 and image[0] == 0xe9, "invalid ESP application image")
@@ -415,23 +433,21 @@ class Session:
         entries = partition_table(sector, CAPACITY)
         existing_settings = next((e for e in entries if e["label"] == "scsettings"), None)
         print("[INFO] SETTINGS_PRESENT=" + str(existing_settings is not None), flush=True)
-        table = None
-        if self.args.provision_settings:
-            def read_settings_target(offset, size):
-                return self.read_range("settings-before", offset, size)
-            table = settings_table_ranges(sector, read_settings_target)
-        needs_settings = table is not None
+        if existing_settings is not None:
+            # A resumed older build has no receipt for the relocated layout.
+            supported = (SETTINGS_ENTRY,) if self.args.resume_run else source_settings_entries(self.args.source_root)
+            settings_table_ranges(sector, lambda *_: b"", supported)
+        elif self.args.provision_settings:
+            raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
 
-        # Full recovery evidence is required for first enrollment or a table write.
-        before = self.backup() if needs_settings or not self.args.identity_backup else None
+        # Full recovery evidence is required for first enrollment.
+        before = self.backup() if not self.args.identity_backup else None
         if before is not None:
             require(sector == before[0x8000:0x9000], "partition table changed during preflight")
             app = select_app(before, len(data))
         else:
             app = select_app_ranges(sector, len(data),
                 lambda offset, size: self.read_range(f"preflight-{offset:x}", offset, size))
-        if needs_settings:
-            require(table == settings_table(before), "settings provisioning plan changed during backup")
         span = (len(data) + SECTOR - 1) // SECTOR * SECTOR
         if before is None:
             previous = self.read_range("app-before", app["offset"], span)
@@ -440,7 +456,7 @@ class Session:
         (self.run / "plan.json").write_text(json.dumps({
             "app": app, "image_sha256": sha256(image), "image_size": len(data),
             "identity_backup": str(self.args.identity_backup) if self.args.identity_backup else None,
-            "full_backup": before is not None, "provision_settings": table is not None,
+            "full_backup": before is not None,
         }, indent=2) + "\n")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write", flush=True)
@@ -456,15 +472,6 @@ class Session:
             require(hashlib.sha256(after).digest() == hashlib.sha256(data).digest(), "app SHA256 readback differs")
             require(self.read_range("partition-after", 0x8000, SECTOR) == sector, "partition table changed")
         print("[INFO] PASS STEP=FLASH_READBACK", flush=True)
-        if table is not None:
-            self.step = "provision_settings"
-            path = self.run / "settings-partition.bin"
-            path.write_bytes(table)
-            require(sha256(path) == hashlib.sha256(table).hexdigest(), "settings table SHA256 differs")
-            final = self.flash(path, 0x8000, "settings-")
-            require(final[0x8000:0x9000] == table and final[:0x8000] == after[:0x8000]
-                    and final[0x9000:] == after[0x9000:], "partition readback mismatch")
-            print("[INFO] PASS STEP=SETTINGS_PARTITION; all other bytes unchanged", flush=True)
         self.boot()
 
 

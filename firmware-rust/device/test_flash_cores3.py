@@ -42,23 +42,54 @@ class FlashPlanTests(unittest.TestCase):
         data[0x8000:0x8000+len(table)]=table
         app=flash.select_app(data,797056)
         self.assertEqual((app["offset"],app["size"]),(0x10000,0xf90000))
-    def test_settings_partition_plan_preserves_legacy_and_rejects_nonempty_gap(self):
-        from backup_check import LEGACY_CORES3, SETTINGS_ENTRY, partition_table
-        data=bytearray(b"\xff"*flash.CAPACITY)
-        data[0]=data[0x10000]=0xe9
-        rows=b"".join(struct.pack("<HBBII16sI",0x50aa,k,s,o,n,name.encode(),f)
-                      for name,k,s,o,n,f in LEGACY_CORES3)
-        data[0x8000:0x8000+len(rows)]=rows
-        table=flash.settings_table(data)
-        self.assertEqual(table[:len(rows)],rows)
-        self.assertEqual(partition_table(table,len(data))[-1]["offset"],SETTINGS_ENTRY[3])
-        data[0xff0000]=0
-        with self.assertRaisesRegex(ValueError,"not erased"):
+    def test_settings_partition_plan_preserves_occupied_legacy_gap(self):
+        from backup_check import LEGACY_CORES3, SETTINGS_ENTRIES, SETTINGS_ENTRY, pack_entry, partition_table
+        data = bytearray(b"\xff" * flash.CAPACITY)
+        data[0] = data[0x10000] = 0xe9
+        rows = b"".join(map(pack_entry, LEGACY_CORES3))
+        data[0x8000:0x8000+len(rows)] = rows
+        legacy_offset = SETTINGS_ENTRY[3]
+        preferred_offset = SETTINGS_ENTRIES[0][3]
+        data[legacy_offset] = 0x12
+        table = flash.settings_table(data)
+        self.assertEqual(table[:len(rows)], rows)
+        self.assertEqual(partition_table(table, len(data))[-1]["offset"], preferred_offset)
+        self.assertEqual(data[legacy_offset], 0x12)
+        with self.assertRaisesRegex(ValueError, "no supported erased"):
+            flash.settings_table(data, (SETTINGS_ENTRY,))
+        for entry in SETTINGS_ENTRIES:
+            data[entry[3] + 0x1000] = 0
+        with self.assertRaisesRegex(ValueError, "no supported erased"):
             flash.settings_table(data)
-        data[0xff0000]=0xff
-        data[0x8000:0x9000]=table
-        self.assertIsNone(flash.settings_table(data))
-        self.assertEqual(flash.select_app(data,797056)["offset"],0x10000)
+        data[legacy_offset] = 0xff
+        data[legacy_offset + 0x1000] = 0xff
+        fallback = flash.settings_table(data)
+        self.assertEqual(partition_table(fallback, len(data))[-1]["offset"], legacy_offset)
+
+    def test_existing_layouts_preserve_settings_without_reading_data(self):
+        from backup_check import LEGACY_CORES3, SETTINGS_ENTRIES, SETTINGS_ENTRY, pack_entry, partition_table
+        rows = b"".join(map(pack_entry, LEGACY_CORES3))
+        for entry in SETTINGS_ENTRIES:
+            sector = (rows + pack_entry(entry)).ljust(flash.SECTOR, b"\xff")
+            read = Mock(side_effect=AssertionError("must not inspect or migrate existing settings"))
+            self.assertEqual(partition_table(sector, flash.CAPACITY)[-1]["offset"], entry[3])
+            self.assertIsNone(flash.settings_table_ranges(sector, read))
+            read.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "not supported by the selected firmware"):
+            flash.settings_table_ranges(
+                (rows + pack_entry(SETTINGS_ENTRIES[0])).ljust(flash.SECTOR, b"\xff"),
+                read, (SETTINGS_ENTRY,))
+
+    def test_exported_legacy_source_limits_provisioning(self):
+        from backup_check import SETTINGS_ENTRIES, SETTINGS_ENTRY
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "firmware-rust/device/backup_check.py"
+            script.parent.mkdir(parents=True)
+            script.write_text(f"SETTINGS_ENTRY = {SETTINGS_ENTRY!r}\n")
+            self.assertEqual(flash.source_settings_entries(root), (SETTINGS_ENTRY,))
+            script.write_text(f"SETTINGS_ENTRY = {SETTINGS_ENTRY!r}\nSETTINGS_ENTRIES = {SETTINGS_ENTRIES!r}\n")
+            self.assertEqual(flash.source_settings_entries(root), SETTINGS_ENTRIES)
 
     def test_range_preflight_reads_only_boot_metadata(self):
         data = fixture(ota=True)
