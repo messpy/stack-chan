@@ -24,3 +24,35 @@ class BootPortIdentityTests(unittest.TestCase):
                       [self.port("a", self.mac), self.port("b", self.mac)]):
             with self.assertRaises(ValueError):
                 flash.find_boot_port(ports, self.mac)
+
+
+class SettingsPlacementTests(unittest.TestCase):
+    def image(self):
+        import struct
+        image = bytearray(b"\xff" * flash.CAPACITY)
+        for i, (name, kind, sub, base, size, flags) in enumerate(flash.LEGACY_CORES3):
+            struct.pack_into("<HBBII16sI", image, 0x8000 + 32*i,
+                             0x50aa, kind, sub, base, size, name.encode(), flags)
+        return image
+
+    def test_occupied_first_candidate(self):
+        image = self.image()
+        image[0xff0000] = 0
+        table = flash.settings_table(image)
+        entries = flash.partition_table(table, len(image))
+        self.assertEqual(entries[-1]["offset"], 0xff2000)
+        image[0x8000:0x9000] = table
+        image[0xff2000] = 0
+        self.assertIsNone(flash.settings_table(image))
+
+    def test_all_candidates_occupied(self):
+        image = self.image()
+        for entry in flash.SETTINGS_ENTRIES:
+            image[entry[3]] = 0
+        with self.assertRaises(ValueError):
+            flash.settings_table(image)
+
+    def test_legacy_first_candidate(self):
+        image = self.image()
+        table = flash.settings_table(image)
+        self.assertEqual(flash.partition_table(table, len(image))[-1]["offset"], 0xff0000)
