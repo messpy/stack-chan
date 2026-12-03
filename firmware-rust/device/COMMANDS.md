@@ -90,3 +90,17 @@ SD に切り替える。SD セクター操作後は SD を非選択にしてア�
 
 参照先は [公式 StackChan の SD ハンドオフ](https://github.com/stack-chan/stack-chan/blob/develop/firmware/host/platforms/m5stackchan_cores3/sd-card.c) と
 [M5Stack CoreS3 ピン表](https://docs.m5stack.com/en/core/CoreS3)。
+
+## PR #131: 安全な通常更新と設定永続化の制約
+
+通常更新では設定パーティションを新規作成しない。kmac の専用作業ツリーを PR 最新コミットへ更新し、ローカル変更がないことを確認してから実行する。
+
+```bash
+bash firmware-rust/device/update-cores3.sh --write --yes --pr131 --local-ap
+````
+
+既存の検証済み全フラッシュバックアップから端末IDを自動取得する。異なる端末IDが複数ある場合は停止する。通常更新では上書き対象セクターを独立に読み取り SHA256 照合し、書き込み後は対象外領域も比較する。
+
+未割り当ての末尾領域は消去済みでも旧ファームウェアの使用可能性を排除できない。所有権が確認できるまで `--provision-settings` を使用しない。設定領域がない場合は RAM 設定とデフォルト起動を使用し、再起動後の永続化は保証しない。
+
+部分復旧は flash-cores3.py の restore モードと対象バックアップディレクトリを使用する。新形式の app-backup.json、独立読み取り2ファイル、端末ID、パーティションハッシュが必要。復旧前に全フラッシュを保存する。実機での復旧動作は未検証。
