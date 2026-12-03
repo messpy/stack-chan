@@ -178,6 +178,34 @@ class Session:
         verify(self.run, self.mac)
         return (self.run / "flash.bin").read_bytes()
 
+    def update_backup(self, image_size):
+        """Keep full recovery for provisioning; otherwise verify the exact overwritten sectors."""
+        self.identity("flash-id")
+        self.security("security")
+        snapshot = self.run / "before-snapshot.bin"
+        log = self.esp("snapshot", "read-flash", "0", "ALL", snapshot)
+        require(macs(log) == {self.mac}, "snapshot chip MAC mismatch")
+        before = snapshot.read_bytes()
+        app = select_app(before, image_size)
+        if self.args.provision_settings and settings_table(before) is not None:
+            # A partition-table change requires the original full recovery procedure.
+            return self.backup()
+        start = app["offset"]
+        length = ((image_size + SECTOR - 1) // SECTOR) * SECTOR
+        saved = self.run / "app-before.bin"
+        saved.write_bytes(before[start:start+length])
+        verified = self.run / "app-verify.bin"
+        log = self.esp("app-backup-verify", "read-flash", hex(start), hex(length), verified)
+        require(macs(log) == {self.mac}, "app backup chip MAC mismatch")
+        require(verified.stat().st_size == length and sha256(saved) == sha256(verified),
+                "independent app backup reads differ")
+        (self.run / "app-backup.json").write_text(json.dumps({
+            "mac": self.mac, "offset": start, "size": length,
+            "sha256": sha256(saved), "snapshot_sha256": hashlib.sha256(before).hexdigest()
+        }, indent=2) + "\n")
+        print("[INFO] PASS STEP=APP_BACKUP_VERIFY; exact overwritten sectors verified", flush=True)
+        return before
+
     def build(self):
         self.step = "build"
         cmd = ["bash", str(ROOT / "build-cores3.sh")]
@@ -350,7 +378,7 @@ class Session:
             print("[INFO] PASS STEP=RESTORE_READBACK; press RST and verify original firmware")
             return
         image, data = self.reuse_build() if self.args.resume_run else self.build()
-        before = self.backup()
+        before = self.update_backup(len(data))
         self.step = "partition_compatibility"
         app = select_app(before, len(data))
         print("[INFO] APP_OFFSET=" + hex(app["offset"]) + " APP_SIZE=" + str(app["size"]))
@@ -377,6 +405,11 @@ class Session:
             require(final[0x8000:0x9000]==table and final[:0x8000]==after[:0x8000] and final[0x9000:]==after[0x9000:],"partition readback mismatch")
             print("[INFO] PASS STEP=SETTINGS_PARTITION; all other bytes unchanged",flush=True)
         self.boot()
+        # Retain full snapshot on any failure; successful ordinary updates keep
+        # the independently verified overwritten sectors and diagnostic receipt.
+        if (self.run / "app-backup.json").is_file():
+            (self.run / "before-snapshot.bin").unlink()
+            (self.run / "after.bin").unlink()
 
 
 def main():
