@@ -72,10 +72,14 @@ impl Scheduler{
     pub fn ringing(&self)->bool{self.slots.iter().flatten().any(|j|j.row(0).ringing)}
     /// Advance every job even when audio is busy. Rotate priority for simultaneous rings.
     pub fn tick(&mut self,epoch:Option<i64>,now:u64)->Option<Kind>{
+        self.tick_row(epoch,now).map(|row|row.kind)
+    }
+    /// Advance jobs and return the exact ringing reservation, including its ID.
+    pub fn tick_row(&mut self,epoch:Option<i64>,now:u64)->Option<Row>{
         let mut ready=[None;CAPACITY];
         for (i,s) in self.slots.iter_mut().enumerate(){if let Some(j)=s{
             let ring=match &mut j.entry{Entry::Timer(t)=>t.tick(now),Entry::Alarm(a)=>a.tick(epoch,now)};
-            if ring{ready[i]=Some(j.row(now).kind);}
+            if ring{ready[i]=Some(j.row(now));}
             if !j.live(){*s=None;}
         }}
         for n in 0..CAPACITY{let i=(self.cursor+n)%CAPACITY;if let Some(kind)=ready[i]{self.cursor=(i+1)%CAPACITY;return Some(kind);}}
@@ -92,3 +96,7 @@ use super::*;
 #[test]fn restore_does_not_rearm_expired_once(){
 let epoch=1_800_000_000_000;let mut a=Scheduler::new();a.alarm(epoch,7,0,false).unwrap();a.alarm(epoch,8,0,true).unwrap();let saved=a.saved_alarms();let mut b=Scheduler::new();b.restore_alarms(saved,Some(epoch+86_400_000));assert_eq!(b.count(),1);assert!(b.saved_alarms()[0].unwrap().daily);
 }}
+
+#[cfg(test)]mod sound_identity_tests{use super::*;
+#[test]fn simultaneous_rings_keep_reservation_identity(){let mut s=Scheduler::new();let a=s.timer(0,10).unwrap();let b=s.timer(0,10).unwrap();assert_eq!(s.tick_row(None,10000).unwrap().id,a);assert_eq!(s.tick_row(None,12000).unwrap().id,b);}
+}
