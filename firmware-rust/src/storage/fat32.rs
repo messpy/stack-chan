@@ -42,61 +42,192 @@ impl Volume {
         let n=le32(&b,(c%128) as usize*4)&0x0fff_ffff;
         if n>=0x0fff_fff8{return Ok(None)}if !self.valid(n)||n==c{return Err(Error::Address)}Ok(Some(n))
     }
-    /// Exact UTF-16 long filename or ASCII short name, bounded directory scan.
-    /// No '.'/'..', hidden path traversal, symlinks, wildcard or write support.
-    pub fn open(&self,io:&mut (impl Blocks + ?Sized),path:&str)->Result<File,Error>{
-        let mut directory=self.root;
-        let mut parts=path.trim_start_matches('/').split('/').peekable();
-        while let Some(name)=parts.next(){
-            if name.is_empty()||name=="."||name==".."||name.contains('\\')||name.chars().any(char::is_control)||name.encode_utf16().count()>255{return Err(Error::Address)}
-            let last=parts.peek().is_none();
-            let (file,is_dir)=self.lookup(io,directory,name)?;
-            if last{return if is_dir{Err(Error::Unsupported)}else{Ok(file)}}
-            if !is_dir||!self.valid(file.first){return Err(Error::Address)}directory=file.first;
+    fn resolve(&self, io: &mut (impl Blocks + ?Sized), path: &str) -> Result<Entry, Error> {
+        let mut directory = self.root;
+        let mut parts = path.trim_start_matches('/').split('/').peekable();
+        while let Some(name) = parts.next() {
+            if !valid_name(name) { return Err(Error::Address); }
+            let mut cursor = Directory::new(*self, directory);
+            let entry = loop {
+                match cursor.step(io)? {
+                    DirectoryStep::Entry(entry) if entry.matches(name) => break entry,
+                    DirectoryStep::End => return Err(Error::Address),
+                    _ => {}
+                }
+            };
+            if (entry.is_dir || entry.file.size > 0) && !self.valid(entry.file.first) {
+                return Err(Error::Address);
+            }
+            if parts.peek().is_none() { return Ok(entry); }
+            if !entry.is_dir { return Err(Error::Address); }
+            directory = entry.file.first;
         }
         Err(Error::Address)
     }
-    fn lookup(&self,io:&mut (impl Blocks + ?Sized),mut cluster:u32,name:&str)->Result<(File,bool),Error>{
-        let mut b=[0;512];let mut lfn=[0xffffu16;260];let mut seq=0u8;let mut checksum=0u8;let mut complete=false;
-        // Limit each component to 4096 sectors even if a corrupted chain cycles.
-        let mut budget=4096u32;
-        loop{
-            for offset in 0..self.spc{
-                if budget==0{return Err(Error::Timeout)}budget-=1;
-                io.read(self.sector(cluster,offset)?,&mut b)?;
-                for e in b.chunks_exact(32){
-                    if e[0]==0{return Err(Error::Address)}
-                    if e[0]==0xe5{seq=0;complete=false;continue}
-                    if e[11]==0x0f{
-                        let n=e[0]&0x1f;
-                        if e[0]&0x40!=0{lfn.fill(0xffff);seq=n;checksum=e[13];}
-                        if n==0||n>20||n!=seq||e[13]!=checksum||e[12]!=0||le16(e,26)!=0{seq=0;complete=false;continue}
-                        for (i,p) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate(){lfn[(usize::from(n)-1)*13+i]=le16(e,p)}
-                        seq-=1;complete=seq==0;continue
-                    }
-                    let sum=e[..11].iter().fold(0u8,|s,&v|s.rotate_right(1).wrapping_add(v));
-                    let len=lfn.iter().position(|&v|v==0||v==0xffff).unwrap_or(lfn.len());
-                    let long=complete&&sum==checksum&&name.encode_utf16().eq(lfn[..len].iter().copied());
-                    let mut short=[0u8;12];let stem=e[..8].iter().rposition(|&v|v!=b' ').map_or(0,|n|n+1);let ext=e[8..11].iter().rposition(|&v|v!=b' ').map_or(0,|n|n+1);
-                    short[..stem].copy_from_slice(&e[..stem]);let mut size=stem;
-                    if ext>0{short[size]=b'.';size+=1;short[size..size+ext].copy_from_slice(&e[8..8+ext]);size+=ext}
-                    let short_match=short[..size].eq_ignore_ascii_case(name.as_bytes());
-                    seq=0;complete=false;
-                    if e[11]&8!=0||!(long||short_match){continue}
-                    let first=(u32::from(le16(e,20))<<16|u32::from(le16(e,26)))&0x0fff_ffff;
-                    let size=le32(e,28);let dir=e[11]&16!=0;
-                    if (dir||size>0)&&!self.valid(first){return Err(Error::Address)}
-                    return Ok((File{first,size},dir))
-                }
-            }
-            cluster=self.next(io,cluster)?.ok_or(Error::Address)?;
-        }
+
+    pub fn open(&self, io: &mut (impl Blocks + ?Sized), path: &str) -> Result<File, Error> {
+        let entry = self.resolve(io, path)?;
+        if entry.is_dir { return Err(Error::Unsupported); }
+        Ok(entry.file)
     }
+
+    pub fn directory(&self, io: &mut (impl Blocks + ?Sized), path: &str) -> Result<Directory, Error> {
+        let cluster = if path.is_empty() || path == "/" {
+            self.root
+        } else {
+            let entry = self.resolve(io, path)?;
+            if !entry.is_dir { return Err(Error::Unsupported); }
+            entry.file.first
+        };
+        Ok(Directory::new(*self, cluster))
+    }
+
     pub fn reader(&self,file:File)->Result<Reader,Error>{
         if file.size>0&&(!self.valid(file.first)||u64::from(file.size)>u64::from(self.clusters)*u64::from(self.spc)*512){return Err(Error::Address)}
         Ok(Reader{volume:*self,cluster:file.first,sector:0,remaining:file.size,visited:1})
     }
 }
+fn valid_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name.encode_utf16().count() <= 255
+        && !name.chars().any(|c| c.is_control() || "/\\:\"*?<>|".contains(c))
+}
+
+pub struct Entry {
+    pub file: File,
+    pub is_dir: bool,
+    short: [u8; 12],
+    short_len: usize,
+    long: [u16; 260],
+    long_len: usize,
+}
+
+impl Entry {
+    fn matches(&self, name: &str) -> bool {
+        (self.long_len != 0 && name.encode_utf16().eq(self.long[..self.long_len].iter().copied()))
+            || self.short[..self.short_len].eq_ignore_ascii_case(name.as_bytes())
+    }
+
+    /// Maximum UTF-8 bytes for a FAT name, including non-ASCII long names.
+    pub const NAME_BYTES: usize = 255 * 3;
+
+    pub fn name<'a>(&self, buf: &'a mut [u8; Self::NAME_BYTES]) -> Option<&'a str> {
+        let mut len = 0;
+        if self.long_len != 0 {
+            for ch in core::char::decode_utf16(self.long[..self.long_len].iter().copied()) {
+                let ch = ch.ok()?;
+                let end = len + ch.len_utf8();
+                ch.encode_utf8(buf.get_mut(len..end)?);
+                len = end;
+            }
+        } else {
+            len = self.short_len;
+            buf[..len].copy_from_slice(&self.short[..len]);
+        }
+        let name = core::str::from_utf8(&buf[..len]).ok()?;
+        valid_name(name).then_some(name)
+    }
+}
+
+pub enum DirectoryStep {
+    Pending,
+    Entry(Entry),
+    End,
+}
+
+/// Advances one directory slot at a time. A step reads at most one sector
+/// plus a FAT link, so hardware callers can yield without keeping SPI locked.
+pub struct Directory {
+    volume: Volume,
+    cluster: u32,
+    sector: u32,
+    budget: u32,
+    buffer: [u8; 512],
+    index: usize,
+    long: [u16; 260],
+    sequence: u8,
+    checksum: u8,
+    complete: bool,
+    finished: bool,
+}
+
+impl Directory {
+    fn new(volume: Volume, cluster: u32) -> Self {
+        Self { volume, cluster, sector: 0, budget: 4096, buffer: [0; 512], index: 512,
+            long: [0xffff; 260], sequence: 0, checksum: 0, complete: false, finished: false }
+    }
+
+    pub fn step(&mut self, io: &mut (impl Blocks + ?Sized)) -> Result<DirectoryStep, Error> {
+        if self.finished { return Ok(DirectoryStep::End); }
+        if self.index == 512 {
+            if self.sector == self.volume.spc {
+                let Some(next) = self.volume.next(io, self.cluster)? else {
+                    self.finished = true;
+                    return Ok(DirectoryStep::End);
+                };
+                self.cluster = next;
+                self.sector = 0;
+            }
+            self.budget = self.budget.checked_sub(1).ok_or(Error::Timeout)?;
+            io.read(self.volume.sector(self.cluster, self.sector)?, &mut self.buffer)?;
+            self.sector += 1;
+            self.index = 0;
+        }
+        let e = &self.buffer[self.index..self.index + 32];
+        self.index += 32;
+        if e[0] == 0 {
+            self.finished = true;
+            return Ok(DirectoryStep::End);
+        }
+        if e[0] == 0xe5 {
+            self.sequence = 0;
+            self.complete = false;
+            return Ok(DirectoryStep::Pending);
+        }
+        if e[11] == 0x0f {
+            let n = e[0] & 0x1f;
+            if e[0] & 0x40 != 0 {
+                self.long.fill(0xffff);
+                self.sequence = n;
+                self.checksum = e[13];
+            }
+            if n == 0 || n > 20 || n != self.sequence || e[13] != self.checksum || e[12] != 0 || le16(e,26) != 0 {
+                self.sequence = 0;
+                self.complete = false;
+                return Ok(DirectoryStep::Pending);
+            }
+            for (i, p) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate() {
+                self.long[(usize::from(n) - 1) * 13 + i] = le16(e,p);
+            }
+            self.sequence -= 1;
+            self.complete = self.sequence == 0;
+            return Ok(DirectoryStep::Pending);
+        }
+        let sum = e[..11].iter().fold(0u8, |s, &v| s.rotate_right(1).wrapping_add(v));
+        let long_len = if self.complete && sum == self.checksum {
+            self.long.iter().position(|&v| v == 0 || v == 0xffff).unwrap_or(self.long.len())
+        } else { 0 };
+        self.sequence = 0;
+        self.complete = false;
+        if e[11] & 8 != 0 { return Ok(DirectoryStep::Pending); }
+        let mut short = [0; 12];
+        let stem = e[..8].iter().rposition(|&v| v != b' ').map_or(0, |n| n + 1);
+        let ext = e[8..11].iter().rposition(|&v| v != b' ').map_or(0, |n| n + 1);
+        short[..stem].copy_from_slice(&e[..stem]);
+        let mut short_len = stem;
+        if ext > 0 {
+            short[stem] = b'.';
+            short[stem + 1..stem + 1 + ext].copy_from_slice(&e[8..8 + ext]);
+            short_len += 1 + ext;
+        }
+        let first = (u32::from(le16(e,20)) << 16 | u32::from(le16(e,26))) & 0x0fff_ffff;
+        Ok(DirectoryStep::Entry(Entry {
+            short, short_len, long: self.long, long_len,
+            file: File { first, size: le32(e,28) }, is_dir: e[11] & 16 != 0,
+        }))
+    }
+}
+
 pub struct Reader{volume:Volume,cluster:u32,sector:u32,remaining:u32,visited:u32}
 impl Reader {
     pub fn remaining(&self)->u32{self.remaining}
@@ -147,6 +278,26 @@ impl Reader {
         assert_eq!(v.open(&mut i, "/朝の音.wav"), Ok(f));
         assert_eq!(v.open(&mut i, "/JPNAME~1.WAV"), Ok(f));
     }
+    #[test]
+    fn listing_returns_short_and_japanese_long_names_and_reaches_end() {
+        let mut image = Image { bad_chain: false };
+        let volume = Volume::mount(&mut image).unwrap();
+        let mut directory = volume.directory(&mut image, "/").unwrap();
+        let mut name = [0; Entry::NAME_BYTES];
+        let DirectoryStep::Entry(first) = directory.step(&mut image).unwrap() else {
+            panic!("missing short entry");
+        };
+        assert_eq!(first.name(&mut name), Some("ALARM.WAV"));
+        assert!(!first.is_dir);
+        assert!(matches!(directory.step(&mut image), Ok(DirectoryStep::Pending)));
+        let DirectoryStep::Entry(second) = directory.step(&mut image).unwrap() else {
+            panic!("missing Japanese entry");
+        };
+        assert_eq!(second.name(&mut name), Some("朝の音.wav"));
+        assert_eq!(second.file.size, 600);
+        assert!(matches!(directory.step(&mut image), Ok(DirectoryStep::End)));
+    }
+
     #[test]fn corrupt_chain_stops(){
         let mut i=Image{bad_chain:true};let v=Volume::mount(&mut i).unwrap();let f=v.open(&mut i,"ALARM.WAV").unwrap();
         let mut r=v.reader(f).unwrap();let mut b=[0;512];assert_eq!(r.read(&mut i,&mut b),Ok(512));assert_eq!(r.read(&mut i,&mut b),Err(Error::Address));

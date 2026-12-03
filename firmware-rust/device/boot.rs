@@ -36,7 +36,7 @@ pub fn start() -> ! {
         if let Some(ir)=ir {spawner.spawn(runtime::ir::run(ir,network::config::IR_TX_PIN).unwrap());}
         if let Some(mic)=mic {spawner.spawn(runtime::mic::run(mic).unwrap());}
         if let Some(camera)=camera {spawner.spawn(runtime::camera::run(camera).unwrap());}
-        spawner.spawn(crate::usb_rpc::run(usb).unwrap());
+        spawner.spawn(crate::usb_rpc::run(usb, display).unwrap());
         spawner.spawn(network::run(spawner, wifi, rng, store, settings).unwrap());
     })
 }

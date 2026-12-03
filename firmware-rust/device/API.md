@@ -194,3 +194,13 @@ ok and result/error. Only clock and reminder/timer routes are allowed. No
 legacy Hub wire compatibility is claimed. No automatic retry after timeout.
 Alarm registration remains RAM-only until explicit settings save. Build and
 physical USB validation are required before use.
+
+### SD audio directory listing over USB
+
+Send an authenticated `GET /api/sd/audio` with an optional `file` directory
+path (default `/sd`, maximum 360 UTF-8 bytes). The result contains `items`
+with `name`, `kind` (`directory` or `file`), and `bytes`, plus a `next`
+cursor or null. For the next page send the numeric `cursor` without
+`file`. A new scan replaces the previous cursor. Pages may be empty
+and still have a continuation. Files are filtered by the WAV or MP3
+extension. The API neither plays audio nor changes SD contents.

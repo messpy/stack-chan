@@ -6,7 +6,8 @@ use esp_hal::{peripherals::USB_DEVICE, usb_serial_jtag::UsbSerialJtag};
 use heapless::String;
 use serde::Deserialize;
 use stackchan_super_core::{apps::reminder::Kind, network::web::{self, Route}};
-use crate::{api::{self,Command},runtime,network::config};
+use crate::{api::{self,Command},board::DisplayTy,runtime,network::config};
+use stackchan_super_core::storage::{fat32::{Directory, DirectoryStep, Entry, Volume}, sdcard::Error as SdError};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,8 @@ struct Request<'a> {
     path: &'a str,
     #[serde(default)]
     file: Option<&'a str>,
+    #[serde(default)]
+    cursor: Option<u32>,
 }
 
 fn action(cmd: Command) -> Result<String<1536>, &'static str> {
@@ -47,7 +50,78 @@ fn sound_list() -> Result<String<1536>, &'static str> {
     Ok(out)
 }
 
-fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
+#[derive(Default)]
+struct Listing {
+    directory: Option<Directory>,
+    cursor: u32,
+}
+
+impl Listing {
+    async fn page(&mut self, req: &Request<'_>, display: &DisplayTy) -> Result<String<1536>, &'static str> {
+        if let Some(cursor) = req.cursor {
+            if req.file.is_some() || cursor != self.cursor || self.directory.is_none() {
+                return Err("invalid_cursor");
+            }
+        } else {
+            self.directory = None;
+            let directory = req.file.unwrap_or("/sd");
+            let relative = match directory {
+                "/sd" | "/sd/" => "",
+                directory => directory.strip_prefix("/sd/").filter(|path| !path.starts_with('/') && !path.is_empty())
+                    .ok_or("invalid_directory")?,
+            };
+            if directory.len() > 360 { return Err("invalid_directory"); }
+            self.directory = Some(display.with_sd(|io| Volume::mount(io)?.directory(io, relative))
+                .await.map_err(listing_error)?);
+        }
+
+        let mut directory = self.directory.take().ok_or("invalid_cursor")?;
+        let mut out = String::new();
+        out.push_str("{\"items\":[").map_err(|_| "overflow")?;
+        let mut separator = "";
+        let mut finished = false;
+        let mut name_buf = [0; Entry::NAME_BYTES];
+        for slot in 0..128 {
+            // Reserve space for a maximum-length name and the response trailer.
+            if out.capacity() - out.len() < Entry::NAME_BYTES + 100 { break; }
+            if slot % 16 == 0 { Timer::after_millis(1).await; }
+            match display.with_sd(|io| directory.step(io)).await.map_err(listing_error)? {
+                DirectoryStep::End => { finished = true; break; }
+                DirectoryStep::Pending => {}
+                DirectoryStep::Entry(entry) => {
+                    let Some(name) = entry.name(&mut name_buf) else { continue; };
+                    let audio = name.rsplit_once('.').is_some_and(|(_, ext)|
+                        ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3"));
+                    if !entry.is_dir && !audio { continue; }
+                    // Entry::name rejects JSON delimiters and control characters.
+                    let kind = if entry.is_dir { "directory" } else { "file" };
+                    write!(out, "{}{{\"name\":\"{}\",\"kind\":\"{}\",\"bytes\":{}}}",
+                        separator, name, kind, entry.file.size).map_err(|_| "overflow")?;
+                    separator = ",";
+                }
+            }
+        }
+        if finished {
+            out.push_str("],\"next\":null}").map_err(|_| "overflow")?;
+        } else {
+            self.cursor = self.cursor.wrapping_add(1);
+            self.directory = Some(directory);
+            write!(out, "],\"next\":{}}}", self.cursor).map_err(|_| "overflow")?;
+        }
+        Ok(out)
+    }
+}
+
+fn listing_error(error: SdError) -> &'static str {
+    match error {
+        SdError::Address => "invalid_directory_or_fat",
+        SdError::Unsupported => "unsupported_sd_filesystem",
+        SdError::Timeout => "sd_read_timeout",
+        _ => "sd_unavailable_or_read_failed",
+    }
+}
+
+async fn dispatch(req: &Request<'_>, display: &DisplayTy, listing: &mut Listing) -> Result<String<1536>, &'static str> {
     // Reuse HTTP route validation and authentication, but only expose the
     // explicitly allowed clock/reminder subset over USB.
     if !matches!(req.method,"GET"|"POST") || req.path.len()>128 ||
@@ -58,6 +132,10 @@ fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
     if !web::token_matches(config::USB_TOKEN, req.token) {
         return Err("request_rejected");
     }
+    if (req.method, req.path) == ("GET", "/api/sd/audio") {
+        return listing.page(req, display).await;
+    }
+    if req.cursor.is_some() { return Err("invalid_cursor"); }
     match (req.method, req.path) {
         ("GET", "/api/sound") if req.file.is_none() => return sound_list(),
         ("GET", "/api/settings/status") if req.file.is_none() => {
@@ -127,12 +205,12 @@ fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
     Ok(out)
 }
 
-fn process(line:&[u8]){
+async fn process(line:&[u8], display: &DisplayTy, listing: &mut Listing){
     log::info!("[usb-rpc] phase=parse");
     match serde_json_core::from_slice::<Request<'_>>(line){
         Ok((req,used)) if line[used..].iter().all(|b|b.is_ascii_whitespace())=>{
             log::info!("[usb-rpc] phase=dispatch id={}",req.id);
-            match dispatch(&req){
+            match dispatch(&req, display, listing).await{
                 Ok(body)=>{
                     log::info!("[usb-rpc] phase=reply id={} ok=true body_bytes={}",req.id,body.len());
                     esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}",req.id,body);
@@ -152,7 +230,7 @@ fn process(line:&[u8]){
 }
 
 #[embassy_executor::task]
-pub async fn run(peripheral:USB_DEVICE<'static>){
+pub async fn run(peripheral:USB_DEVICE<'static>, display: &'static DisplayTy){
     if config::USB_TOKEN.len()!=32{
         loop {
             log::warn!("[usb-rpc] state=disabled reason=invalid_token_length");
@@ -163,6 +241,7 @@ pub async fn run(peripheral:USB_DEVICE<'static>){
     log::info!("[usb-rpc] state=ready");
     let mut line=heapless::Vec::<u8,512>::new();
     let mut discard=false;
+    let mut listing = Listing::default();
     let mut received=0u32;
     let mut frames=0u32;
     let mut ticks=0u32;
@@ -174,7 +253,7 @@ pub async fn run(peripheral:USB_DEVICE<'static>){
             if byte==b'\n'{
                 if discard || !line.is_empty(){frames=frames.saturating_add(1);}
                 if discard{esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"frame_too_large\"}}");}
-                else if !line.is_empty(){process(&line);}
+                else if !line.is_empty(){process(&line, display, &mut listing).await;}
                 line.clear();discard=false;
             }else if !discard && line.push(byte).is_err(){line.clear();discard=true;}
         }

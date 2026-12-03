@@ -98,4 +98,28 @@ class SoundCliTests(unittest.TestCase):
             ("POST", "/api/settings/save", None),
         ])
 
+class SDFilesTests(unittest.TestCase):
+    def test_walks_directories_and_consumes_pages(self):
+        device = mock.Mock()
+        device.call.side_effect = [
+            {"items": [{"name": "音楽", "kind": "directory", "bytes": 0}], "next": 4},
+            {"items": [{"name": "alarm.WAV", "kind": "file", "bytes": 44}], "next": None},
+            {"items": [{"name": "朝.mp3", "kind": "file", "bytes": 999}], "next": None},
+        ]
+        self.assertEqual(bridge.sd_audio_list(device), {"files": [
+            {"path": "/sd/alarm.WAV", "bytes": 44},
+            {"path": "/sd/音楽/朝.mp3", "bytes": 999},
+        ]})
+        self.assertEqual(device.call.call_args_list, [
+            mock.call("/api/sd/audio", file="/sd"),
+            mock.call("/api/sd/audio", cursor=4),
+            mock.call("/api/sd/audio", file="/sd/音楽"),
+        ])
+
+    def test_repeated_cursor_is_rejected(self):
+        device = mock.Mock()
+        device.call.return_value = {"items": [], "next": 3}
+        with self.assertRaisesRegex(RuntimeError, "cursor repeated"):
+            bridge.sd_audio_list(device)
+
 if __name__=="__main__":unittest.main()
