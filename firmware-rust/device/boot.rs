@@ -13,7 +13,7 @@ pub fn start() -> ! {
     runtime::init(speaker.is_some(),touch.is_some());
     runtime::restore_volume(settings.volume);
     runtime::restore_sounds(settings.sounds);
-    runtime::restore_alarms(settings.alarms);
+    runtime::restore_alarms(&settings);
     let _=face::set_appearance(settings.appearance);
     info!("[startup] component=display state=done");
     if let Some((parts,cpu,interrupt))=head {
@@ -32,7 +32,7 @@ pub fn start() -> ! {
         spawner.spawn(runtime::jobs::run().unwrap());
         spawner.spawn(board::telemetry(telemetry).unwrap());
         if let Some(touch)=touch {spawner.spawn(runtime::input(touch).unwrap());}
-        if let Some(speaker)=speaker {spawner.spawn(runtime::audio(speaker).unwrap());}
+        if let Some(speaker)=speaker {spawner.spawn(runtime::audio(speaker, display).unwrap());}
         if let Some(ir)=ir {spawner.spawn(runtime::ir::run(ir,network::config::IR_TX_PIN).unwrap());}
         if let Some(mic)=mic {spawner.spawn(runtime::mic::run(mic).unwrap());}
         if let Some(camera)=camera {spawner.spawn(runtime::camera::run(camera).unwrap());}

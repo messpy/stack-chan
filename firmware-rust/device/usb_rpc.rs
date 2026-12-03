@@ -15,12 +15,35 @@ struct Request<'a> {
     token: &'a str,
     method: &'a str,
     path: &'a str,
+    #[serde(default)]
+    file: Option<&'a str>,
 }
 
 fn action(cmd: Command) -> Result<String<1536>, &'static str> {
     api::execute(cmd).map_err(|_| "command_rejected")?;
     let mut out=String::new();
     out.push_str("{\"accepted\":true}").map_err(|_|"overflow")?;
+    Ok(out)
+}
+
+fn sound_list() -> Result<String<1536>, &'static str> {
+    let mut out = String::new();
+    let alarm = runtime::default_file(Kind::Alarm);
+    let timer = runtime::default_file(Kind::Timer);
+    // SoundPath rejects JSON delimiters and control characters.
+    write!(out, "{{\"alarm\":\"{}\",\"timer\":\"{}\",\"overrides\":[",
+        alarm.as_ref().map_or("builtin", crate::sound_path::SoundPath::as_str),
+        timer.as_ref().map_or("builtin", crate::sound_path::SoundPath::as_str))
+        .map_err(|_| "overflow")?;
+    let mut separator = "";
+    for row in runtime::reminder_rows().into_iter().flatten().filter(|row| row.kind == Kind::Alarm) {
+        if let Some(path) = runtime::alarm_file(row.id) {
+            write!(out, "{}{{\"id\":{},\"file\":\"{}\"}}", separator, row.id, path.as_str())
+                .map_err(|_| "overflow")?;
+            separator = ",";
+        }
+    }
+    out.push_str("]}").map_err(|_| "overflow")?;
     Ok(out)
 }
 
@@ -32,9 +55,36 @@ fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
         req.token.len()!=32 || !req.token.bytes().all(|b|b.is_ascii_hexdigit()) {
         return Err("invalid_request");
     }
+    if !web::token_matches(config::USB_TOKEN, req.token) {
+        return Err("request_rejected");
+    }
+    match (req.method, req.path) {
+        ("GET", "/api/sound") if req.file.is_none() => return sound_list(),
+        ("GET", "/api/settings/status") if req.file.is_none() => {
+            let mut out = String::new();
+            write!(out, "{{\"available\":{},\"status\":\"{:?}\",\"generation\":{}}}",
+                crate::storage::request::available(), crate::storage::request::status(),
+                crate::storage::request::generation()).map_err(|_| "overflow")?;
+            return Ok(out);
+        }
+        ("POST", "/api/sound/alarm" | "/api/sound/timer") => {
+            let kind = if req.path.ends_with("/alarm") { Kind::Alarm } else { Kind::Timer };
+            let file = match req.file {
+                Some("builtin") => None,
+                Some(file) => Some(crate::sound_path::SoundPath::parse(file).ok_or("invalid_file")?),
+                None => return Err("invalid_file"),
+            };
+            runtime::set_default_file(kind, file).map_err(|_| "command_rejected")?;
+            return sound_list();
+        }
+        _ => {}
+    }
     let mut wire=String::<384>::new();
     write!(wire,"{} {} HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Stackchan-Token: {}\r\n\r\n",req.method,req.path,req.token).map_err(|_|"overflow")?;
     let route=web::route(wire.as_bytes(),config::USB_TOKEN).map_err(|_|"request_rejected")?;
+    if req.file.is_some() && !matches!(route, Route::ReminderAlarm(..)) {
+        return Err("invalid_file");
+    }
     let mut out=String::new();
     match route {
         Route::ClockStatus=>{
@@ -53,7 +103,20 @@ fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
             out.push_str("],\"capacity\":8,\"persistent\":false}").map_err(|_|"overflow")?;
         },
         Route::ClockSync(e,o)=>return action(Command::ClockSync(e,o)),
-        Route::ReminderAlarm(h,m,d)=>return action(Command::AlarmAdd(h,m,d)),
+        Route::ReminderAlarm(h,m,d) => {
+            if let Some(file) = req.file {
+                let path = crate::sound_path::SoundPath::parse(file).ok_or("invalid_file")?;
+                let id = runtime::start_alarm_with_file(h, m, d, Some(path))
+                    .map_err(|_| "command_rejected")?;
+                write!(out, "{{\"accepted\":true,\"id\":{}}}", id).map_err(|_| "overflow")?;
+            } else {
+                return action(Command::AlarmAdd(h,m,d));
+            }
+        },
+        Route::SettingsSave(false) => {
+            api::save_settings(false).map_err(|_| "settings_rejected")?;
+            out.push_str("{\"accepted\":true,\"reboot_pending\":true}").map_err(|_| "overflow")?;
+        },
         Route::ReminderCancel(id)=>return action(Command::ReminderCancel(id)),
         Route::StopRinging=>return action(Command::StopRinging),
         Route::AlarmCancelAll=>return action(Command::AlarmCancelAll),

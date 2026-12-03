@@ -9,3 +9,6 @@ pub mod capture;
 pub mod wav;
 
 pub mod stream;
+
+pub mod sound_path;
+pub mod sound_selection;

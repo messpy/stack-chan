@@ -11,7 +11,7 @@ pub struct File {pub first:u32,pub size:u32}
 fn le16(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
 fn le32(b:&[u8],i:usize)->u32{u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]])}
 impl Volume {
-    pub fn mount(io:&mut impl Blocks)->Result<Self,Error>{
+    pub fn mount(io:&mut (impl Blocks + ?Sized))->Result<Self,Error>{
         let mut b=[0;512];io.read(0,&mut b)?;
         let (base,limit)=if sdcard::fat32_boot_sector(&b){(0,u32::MAX)}else{
             let base=sdcard::fat32_partition(&b).ok_or(Error::Unsupported)?;
@@ -36,7 +36,7 @@ impl Volume {
         let lba=self.data.checked_add((c-2).checked_mul(self.spc).ok_or(Error::Address)?).and_then(|n|n.checked_add(within)).ok_or(Error::Address)?;
         if lba>=self.end{return Err(Error::Address)}Ok(lba)
     }
-    fn next(&self,io:&mut impl Blocks,c:u32)->Result<Option<u32>,Error>{
+    fn next(&self,io:&mut (impl Blocks + ?Sized),c:u32)->Result<Option<u32>,Error>{
         if !self.valid(c){return Err(Error::Address)}
         let mut b=[0;512];io.read(self.fat.checked_add(c/128).ok_or(Error::Address)?,&mut b)?;
         let n=le32(&b,(c%128) as usize*4)&0x0fff_ffff;
@@ -44,7 +44,7 @@ impl Volume {
     }
     /// Exact UTF-16 long filename or ASCII short name, bounded directory scan.
     /// No '.'/'..', hidden path traversal, symlinks, wildcard or write support.
-    pub fn open(&self,io:&mut impl Blocks,path:&str)->Result<File,Error>{
+    pub fn open(&self,io:&mut (impl Blocks + ?Sized),path:&str)->Result<File,Error>{
         let mut directory=self.root;
         let mut parts=path.trim_start_matches('/').split('/').peekable();
         while let Some(name)=parts.next(){
@@ -56,7 +56,7 @@ impl Volume {
         }
         Err(Error::Address)
     }
-    fn lookup(&self,io:&mut impl Blocks,mut cluster:u32,name:&str)->Result<(File,bool),Error>{
+    fn lookup(&self,io:&mut (impl Blocks + ?Sized),mut cluster:u32,name:&str)->Result<(File,bool),Error>{
         let mut b=[0;512];let mut lfn=[0xffffu16;260];let mut seq=0u8;let mut checksum=0u8;let mut complete=false;
         // Limit each component to 4096 sectors even if a corrupted chain cycles.
         let mut budget=4096u32;
@@ -69,7 +69,7 @@ impl Volume {
                     if e[0]==0xe5{seq=0;complete=false;continue}
                     if e[11]==0x0f{
                         let n=e[0]&0x1f;
-                        if e[0]&0x40!=0{lfn.fill(0xffff);seq=n;checksum=e[13];complete=false;}
+                        if e[0]&0x40!=0{lfn.fill(0xffff);seq=n;checksum=e[13];}
                         if n==0||n>20||n!=seq||e[13]!=checksum||e[12]!=0||le16(e,26)!=0{seq=0;complete=false;continue}
                         for (i,p) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate(){lfn[(usize::from(n)-1)*13+i]=le16(e,p)}
                         seq-=1;complete=seq==0;continue
@@ -102,7 +102,7 @@ impl Reader {
     pub fn remaining(&self)->u32{self.remaining}
     /// At most one data sector (and one FAT lookup when crossing a cluster).
     /// Last sector returns only the actual bytes, never directory slack.
-    pub fn read(&mut self,io:&mut impl Blocks,out:&mut [u8;512])->Result<usize,Error>{
+    pub fn read(&mut self,io:&mut (impl Blocks + ?Sized),out:&mut [u8;512])->Result<usize,Error>{
         if self.remaining==0{return Ok(0)}
         if self.sector==self.volume.spc{
             if self.visited>=self.volume.clusters{return Err(Error::Address)}
@@ -122,7 +122,16 @@ impl Reader {
             match lba{
                 0=>{b[0]=0xeb;b[510..].copy_from_slice(&[0x55,0xaa]);b[11..13].copy_from_slice(&512u16.to_le_bytes());b[13]=1;b[14..16].copy_from_slice(&32u16.to_le_bytes());b[16]=1;b[32..36].copy_from_slice(&100000u32.to_le_bytes());b[36..40].copy_from_slice(&800u32.to_le_bytes());b[44..48].copy_from_slice(&2u32.to_le_bytes());},
                 32=>{b[12..16].copy_from_slice(&(if self.bad_chain{3u32}else{5u32}).to_le_bytes());b[20..24].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());},
-                832=>{b[..11].copy_from_slice(b"ALARM   WAV");b[11]=0x20;b[26]=3;b[28..32].copy_from_slice(&600u32.to_le_bytes());},
+                832=>{b[..11].copy_from_slice(b"ALARM   WAV");b[11]=0x20;b[26]=3;b[28..32].copy_from_slice(&600u32.to_le_bytes());
+                    // Add a Japanese LFN followed by its distinct ASCII alias.
+                    b[64..75].copy_from_slice(b"JPNAME~1WAV");
+                    b[75]=0x20;b[90]=3;b[92..96].copy_from_slice(&600u32.to_le_bytes());
+                    let checksum=b[64..75].iter().fold(0u8,|sum,&byte|sum.rotate_right(1).wrapping_add(byte));
+                    let lfn=&mut b[32..64];lfn[0]=0x41;lfn[11]=0x0f;lfn[13]=checksum;
+                    for (offset, code) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter()
+                        .zip("朝の音.wav".encode_utf16().chain([0]).chain(core::iter::repeat(0xffff))) {
+                        lfn[offset..offset+2].copy_from_slice(&code.to_le_bytes());
+                    }},
                 833=>b.fill(17),835=>b.fill(23),_=>return Err(Error::Address),
             }Ok(())
         }
@@ -135,6 +144,8 @@ impl Reader {
         assert_eq!(r.read(&mut i,&mut b),Ok(88));assert_eq!(b[0],23);
         assert_eq!(r.read(&mut i,&mut b),Ok(0));
         assert!(v.open(&mut i,"../alarm.wav").is_err());
+        assert_eq!(v.open(&mut i, "/朝の音.wav"), Ok(f));
+        assert_eq!(v.open(&mut i, "/JPNAME~1.WAV"), Ok(f));
     }
     #[test]fn corrupt_chain_stops(){
         let mut i=Image{bad_chain:true};let v=Volume::mount(&mut i).unwrap();let f=v.open(&mut i,"ALARM.WAV").unwrap();

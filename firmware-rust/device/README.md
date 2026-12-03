@@ -335,18 +335,14 @@ settings. Wall-clock alarms retain once/daily semantics, monotonic timers
 do not depend on wall-clock corrections. The local and authenticated AP web
 screens share the reservations; standard/low/high tones can be selected for
 alarm, timer or both in the audio tab. Reservation and newly changed tone
-settings are RAM-only; the SCS3 snapshot extends SCS2 with two tone fields
-and legacy decoding. Boot restores the stored tone fields if a valid settings
-partition exists. Actual settings writes remain disabled. In particular the
-legacy physical partition table has no scsettings partition, and esp-radio
-0.18 Drop does not provide verified deinitialization; do not enable a live
-flash write or silently store unencrypted Wi-Fi passwords.
+settings take effect in RAM. Explicit save on a provisioned `scsettings`
+partition persists alarms, tones and WAV paths as one verified record.
+The legacy physical partition table has no `scsettings`; the app-only
+flash workflow preserves that table.
 
-SD: probe at boot before LCD takes SPI2/DMA ownership. SD CS stays high
-afterward. CRC-checked read-only SD v2 block access and FAT32 boot-sector
-recognition only, not a mounted filesystem. No runtime bus switching,
-file listing, writes, or SD audio playback. No SD is a nonfatal result.
-Verify display and card probe on actual CoreS3 before enabling more features.
+SD uses read-only FAT32 sector access. GPIO35 switches between LCD DC and
+SD MISO between LCD DMA transfers. Reminder WAV playback, fallback and touch
+stop are documented in [COMMANDS.md](COMMANDS.md).
 
 Audio: authenticated RAM-only canonical 24 kHz mono PCM16 WAV upload,
 maximum 48,044 bytes (one second), 1024-byte sequential chunks, strict

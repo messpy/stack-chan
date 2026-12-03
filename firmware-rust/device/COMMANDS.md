@@ -16,23 +16,77 @@ sc alarm-list
 # sc timer --seconds 180
 ```
 
-2026-12-03: USB 時刻同期、単発アラーム登録、実機鳴動をユーザーが確認。フリーズ後のリセットで復旧したとの報告あり。原因は未確定。USB タイムアウト後は登録一覧を確認し、無条件に再送しない。上記の全コマンドの実機検証が済んだわけではない。CLI 登録は RAM のみで永続化を保証しない。
+2026-12-03: USB 時刻同期、単発アラーム登録、実機鳴動をユーザーが確認。フリーズ後のリセットで復旧したとの報告あり。原因は未確定。USB タイムアウト後は登録一覧を確認し、無条件に再送しない。上記の全コマンドの実機検証が済んだわけではない。CLI 登録と設定変更は、下記の明示的な保存までは RAM に保持される。
 
-## SD 音声指定（未実装・設計要件）
+## SD 音声と設定保存
 
-以下は予定インターフェースであり、現時点では実行不可。
+FAT32 のカードを起動前に挿入する。音声は 24 kHz・モノラル・16-bit
+PCM の標準 44 バイトヘッダー付き WAV を使用する。ファイルは小分けに
+読み出すため、HTTP の 1 秒アップロード上限は適用されない。パスは
+`/sd/` から始まる 96 UTF-8 バイト以内。日本語の長いファイル名は
+SD 上の表記と一致させる。
 
 ```bash
-stackchan sound-set --alarm /sd/music/alarm.wav
-stackchan sound-set --timer /sd/music/timer.wav
-stackchan alarm-add --at 07:30 --daily --file /sd/music/morning.wav
-stackchan sound-list
-stackchan sound-set --alarm builtin
+ffmpeg -i input.mp3 -map_metadata -1 -ac 1 -ar 24000 -c:a pcm_s16le \
+  -fflags +bitexact alarm.wav
+
+sc sound-set --alarm /sd/music/alarm.wav
+sc sound-set --timer /sd/music/timer.wav
+sc alarm-add --at 07:30 --daily --file /sd/music/朝.wav
+sc sound-list
+sc alarm-stop
+
+# アラームの標準音を内蔵音へ戻す。個別指定は保持される。
+sc sound-set --alarm builtin
 ```
 
-- 個別指定 → 種別ごとの標準ファイル → 内蔵音の順でフォールバック。
-- 標準設定と個別指定を永続化し、既存設定の読み込み互換性を維持する。
-- SD 未装着、抜去、破損、未対応 WAV、再生失敗時も内蔵音で鳴動する。
-- Wi-Fi 不要。タッチ停止を維持。長時間 PCM WAV を連続 DMA で再生し、顔描画を継続する。
-- LCD と SD の SPI2 および GPIO35 (LCD DC / SD MISO) の排他制御が必要。現状は起動時 SD probe のみ。ランタイムマウント、連続 DMA、設定スキーマ、API/CLI、実機テストが未完了。
-- 完了条件: 標準アラーム・タイマー、個別上書き、再起動保持、SD なし・破損時の内蔵音、停止操作、顔描画継続を実機確認する。
+個別指定、種別ごとの標準音、内蔵音の順に試す。SD がない場合、パスが
+見つからない場合、対応外の形式や読み取りエラーの場合も内蔵音まで
+フォールバックする。SD 音声の再生中は顔の下に「停止」が表示される。
+タップまたは `sc alarm-stop` で今回の鳴動を停止できる。日次予約は残る。
+
+設定はまず RAM に反映される。`scsettings` が事前に用意されている端末では、
+USB から明示的に保存できる。タイマー、鳴動、録音などの処理が終わって
+から保存する。USB の応答は保存要求の受理を示し、フラッシュへの書き込みと
+読み戻し検証に成功すると本体が再起動する。再接続後、一覧から確認する。
+
+```bash
+sc settings-status
+sc settings-save
+# 再起動後
+sc settings-status
+sc sound-list
+sc alarm-list
+```
+
+`available: false` の端末では保存を利用できない。既存の app-only
+書き込み手順はパーティション表を変更しない。保存には別途
+`scsettings` を用意した実機が必要。経過時間で動くタイマー予約は、
+従来どおり再起動後には復元されない。
+
+## CoreS3 ビルドのみ
+
+`usb_token` を含む既存の非公開設定ファイルを指定する。Wi-Fi なしで
+動作確認する場合は `mode` を `off` とし、`ssid` と `password` を空にする。
+USB CLI の `--ap-config` にも同じファイルを指定する。
+
+```bash
+source "$HOME/export-esp.sh"
+CONFIG="$HOME/.config/stackchan/rust-local-ap.json"
+bash firmware-rust/device/build-cores3.sh --wifi-config "$CONFIG"
+sc() { python3 firmware-rust/device/rust-mcp-bridge.py "$@" --usb "$PORT" --ap-config "$CONFIG"; }
+```
+
+## CoreS3 の共有配線
+
+公式 StackChan の CoreS3 実装は SD 操作の前に LCD の SPI 設定を解除し、
+GPIO35 を SPI MISO 入力にして、SD 操作後に LCD DC 出力へ戻す。
+CoreS3 の公開ピン表でも両者は GPIO35 を共有する。
+
+Rust 版では BSP `fd5c590d`、m5drivers-rs `3834eb4e`、esp-hal
+`1.1.2` を使用する。LCD ウィンドウの DMA 完了後に両方の CS を上げ、
+SD に切り替える。SD セクター操作後は SD を非選択にしてアイドルクロックを
+送り、GPIO35 と 40 MHz の LCD 設定を復元する。
+
+参照先は [公式 StackChan の SD ハンドオフ](https://github.com/stack-chan/stack-chan/blob/develop/firmware/host/platforms/m5stackchan_cores3/sd-card.c) と
+[M5Stack CoreS3 ピン表](https://docs.m5stack.com/en/core/CoreS3)。

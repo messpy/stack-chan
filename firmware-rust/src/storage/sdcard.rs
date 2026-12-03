@@ -4,6 +4,11 @@ pub enum Error { Io, Timeout, Response, Unsupported, Address, Crc }
 pub trait Spi {
     fn select(&mut self, active: bool) -> Result<(), Error>;
     fn transfer(&mut self, byte: u8) -> Result<u8, Error>;
+    fn read_bytes(&mut self, data: &mut [u8]) -> Result<(), Error> {
+        for byte in data { *byte = self.transfer(0xff)?; }
+        Ok(())
+    }
+    fn data_wait_expired(&self) -> bool { false }
     fn delay_ms(&mut self, ms: u32);
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,10 +95,11 @@ impl Card {
             if command(s,17,arg)?!=0{return Err(Error::Response)}
             let mut token=false;
             for _ in 0..10000 {
+                if s.data_wait_expired() { return Err(Error::Timeout); }
                 match s.transfer(0xff)?{0xfe=>{token=true;break},0xff=>{},_=>return Err(Error::Response)}
             }
             if !token{return Err(Error::Timeout)}
-            for b in out.iter_mut(){*b=s.transfer(0xff)?;}
+            s.read_bytes(out)?;
             let crc=u16::from_be_bytes([s.transfer(0xff)?,s.transfer(0xff)?]);
             if data_crc(out)!=crc{return Err(Error::Crc)} Ok(())
         })

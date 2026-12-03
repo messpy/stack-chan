@@ -1,6 +1,6 @@
 //! RAM sound selection policy. Playback and persistence are separate adapters.
 use super::sound_path::SoundPath;
-const CAPACITY: usize = 8;
+use crate::apps::reminder::CAPACITY;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Alarm, Timer }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +33,11 @@ impl Selection {
         let slot = self.entries.iter_mut().find(|s| s.is_none()).ok_or(())?;
         *slot = Some(Entry { id, path }); Ok(())
     }
+    pub fn alarm_path(&self, id: u32) -> Option<SoundPath> {
+        self.entries.iter().flatten().find(|e| e.id == id).map(|e| e.path)
+    }
     pub fn candidates(&self, kind: Kind, id: u32) -> [Option<Source>; 3] {
-        let specific = if kind == Kind::Alarm { self.entries.iter().flatten().find(|e| e.id == id).map(|e| e.path) } else { None };
+        let specific = if kind == Kind::Alarm { self.alarm_path(id) } else { None };
         let default = self.default_path(kind).filter(|p| Some(*p) != specific);
         [specific.map(Source::File), default.map(Source::File), Some(Source::Builtin)]
     }

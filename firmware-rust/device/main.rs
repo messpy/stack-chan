@@ -25,5 +25,4 @@ mod api;
 
 mod usb_rpc;
 
-mod sound_path;
-mod sound_selection;
+use stackchan_super_core::audio::{sound_path, sound_selection};

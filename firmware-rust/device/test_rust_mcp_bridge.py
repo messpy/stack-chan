@@ -3,6 +3,9 @@ import datetime as dt
 import importlib.util
 from pathlib import Path
 import unittest
+import sys
+import json
+from unittest import mock
 
 spec=importlib.util.spec_from_file_location("bridge",Path(__file__).with_name("rust-mcp-bridge.py"))
 bridge=importlib.util.module_from_spec(spec)
@@ -48,5 +51,51 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("2026-12-03T03:35:00+09:00",result["result"]["content"][0]["text"])
         with self.assertRaises(ValueError):bridge.rpc(d,{"jsonrpc":"2.0","method":"tools/call","params":{"name":"alarm_stop"}})
         self.assertFalse(any(method=="POST" for method,_ in d.calls))
+
+class SoundCliTests(unittest.TestCase):
+    def test_japanese_filename_is_transmitted_as_utf8(self):
+        device = object.__new__(bridge.UsbDevice)
+        device.token = "0" * 32
+        device.ident = 7
+        device.serial = mock.Mock()
+        device.serial.write.side_effect = len
+        device.serial.read.return_value = b'@SC {"id":8,"ok":true,"result":{"accepted":true}}\n'
+        file = "/sd/朝の音.wav"
+        self.assertEqual(device.call("/api/sound/alarm", "POST", file=file), {"accepted": True})
+        frame = device.serial.write.call_args.args[0]
+        self.assertIn(file.encode("utf-8"), frame)
+        self.assertEqual(json.loads(frame)["file"], file)
+
+    def test_usb_sound_cli_routes(self):
+        class FakeUsb:
+            def __init__(self, token, port):
+                self.serial = mock.Mock()
+
+            def call(self, path, method="GET", *, file=None):
+                sent.append((method, path, file))
+                if path == "/api/clock":
+                    return {"epoch": Device().epoch}
+                return {"accepted": True}
+
+        sent = []
+        for args in [
+            ["sound-set", "--alarm", "/sd/朝.wav"],
+            ["sound-set", "--timer", "builtin"],
+            ["alarm-add", "--at", "07:30", "--daily", "--file", "/sd/個別.wav"],
+            ["sound-list"],
+            ["settings-save"],
+        ]:
+            with mock.patch.object(bridge, "UsbDevice", FakeUsb), mock.patch.object(
+                bridge, "private_json", return_value={"usb_token": "0" * 32}
+            ), mock.patch.object(sys, "argv", ["sc", *args, "--usb", "fake"]), mock.patch("builtins.print"):
+                bridge.main()
+        self.assertEqual(sent, [
+            ("POST", "/api/sound/alarm", "/sd/朝.wav"),
+            ("POST", "/api/sound/timer", "builtin"),
+            ("GET", "/api/clock", None),
+            ("POST", "/api/reminders/alarm/7/30/daily", "/sd/個別.wav"),
+            ("GET", "/api/sound", None),
+            ("POST", "/api/settings/save", None),
+        ])
 
 if __name__=="__main__":unittest.main()

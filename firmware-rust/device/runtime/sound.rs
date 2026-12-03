@@ -37,19 +37,125 @@ fn clip_done(data:Vec<u8>,ok:bool){
 }
 use embassy_time::{Duration,Timer};
 use static_cell::StaticCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 use stackchan_super_core::audio::tone::{self,MELODY_BYTES};
-use crate::board::SpeakerTy;
+use crate::board::{DisplayTy, SpeakerTy};
+use crate::sound_selection::Source;
+use crate::storage::sd::WavStream;
+use stackchan_super_core::storage::sdcard::Error as SdError;
 use super::{Sound,take_sound,sound_done};
 #[repr(align(4))]
 struct Buffer([u8;MELODY_BYTES]);
 static PCM:StaticCell<Buffer>=StaticCell::new();
+static FILE_PLAYING: AtomicBool = AtomicBool::new(false);
+
+pub fn file_playing() -> bool {
+    FILE_PLAYING.load(Ordering::Relaxed)
+}
+
+// Six DMA descriptors, about 256 ms of 24 kHz stereo PCM.
+const DMA_SEGMENT_BYTES: usize = esp_hal::dma::CHUNK_SIZE;
+const RING_BYTES: usize = DMA_SEGMENT_BYTES * 6;
+
+async fn stream_file(
+    speaker: &mut SpeakerTy,
+    display: &DisplayTy,
+    pcm: &mut [u8; MELODY_BYTES],
+    path: crate::sound_path::SoundPath,
+    volume: u8,
+) -> Result<(), SdError> {
+    let (ring, rest) = pcm.split_at_mut(RING_BYTES);
+    let ring: &mut [u8; RING_BYTES] = ring.try_into().unwrap();
+    let chunk = &mut rest[..DMA_SEGMENT_BYTES];
+    let mut stream = display.with_sd(|io| WavStream::open(io, path)).await?;
+    ring.fill(0);
+    let mut filled = 0;
+    while filled < ring.len() && stream.remaining() != 0 && !super::reminder_stopped() {
+        filled += display.with_sd(|io| stream.next_stereo(io, volume, &mut ring[filled..])).await?;
+        embassy_futures::yield_now().await;
+    }
+    if super::reminder_stopped() {
+        return Ok(());
+    }
+    let result = pump_dma(speaker, display, ring, chunk, &mut stream, filled, volume).await;
+    // HAL 1.1.2's circular transfer stops I2S TX but leaves the GDMA
+    // outlink armed. Reset channel 0 TX before reusing its buffer/descriptors.
+    // The speaker exclusively owns this channel in the CoreS3 speaker profile.
+    let channel = esp_hal::peripherals::DMA::regs().ch(0);
+    channel.out_link().modify(|_, w| w.outlink_stop().set_bit());
+    channel.out_conf0().modify(|_, w| w.out_rst().set_bit());
+    channel.out_conf0().modify(|_, w| w.out_rst().clear_bit());
+    FILE_PLAYING.store(false, Ordering::Relaxed);
+    result
+}
+
+async fn pump_dma(
+    speaker: &mut SpeakerTy,
+    display: &DisplayTy,
+    ring: &[u8; RING_BYTES],
+    chunk: &mut [u8],
+    stream: &mut WavStream,
+    filled: usize,
+    volume: u8,
+) -> Result<(), SdError> {
+    let mut dma = speaker.write_dma_circular(&ring).map_err(|_| SdError::Io)?;
+    FILE_PLAYING.store(true, Ordering::Relaxed);
+    // HAL 1.1.2 advances its descriptor cursor on every push, even a
+    // partial one. Write a complete descriptor at a time.
+    let mut silence = RING_BYTES - filled;
+    let mut progress = embassy_time::Instant::now();
+    while silence < RING_BYTES && !super::reminder_stopped() {
+        let available = dma.available().map_err(|_| SdError::Io)?;
+        if available < DMA_SEGMENT_BYTES {
+            if progress.elapsed().as_millis() >= 180 { return Err(SdError::Timeout); }
+            Timer::after_millis(2).await;
+            continue;
+        }
+        let mut count = 0;
+        while count < DMA_SEGMENT_BYTES && stream.remaining() != 0 {
+            if super::reminder_stopped() { return Ok(()); }
+            count += display.with_sd(|io| stream.next_stereo(io, volume, &mut chunk[count..])).await?;
+            embassy_futures::yield_now().await;
+        }
+        chunk[count..].fill(0);
+        silence += DMA_SEGMENT_BYTES - count;
+        dma.push(chunk).map_err(|_| SdError::Io)?;
+        progress = embassy_time::Instant::now();
+        embassy_futures::yield_now().await;
+    }
+    dma.stop().map_err(|_| SdError::Io)
+}
 #[embassy_executor::task]
-pub async fn audio(mut speaker:SpeakerTy){
+pub async fn audio(mut speaker:SpeakerTy, display: &'static DisplayTy){
     let pcm=&mut PCM.init_with(||Buffer([0;MELODY_BYTES])).0;
     loop{
         if let Some((kind,volume))=take_sound(){
-            let plan=match kind{Sound::Test=>tone::synthesize(880,volume,pcm),Sound::Reminder(_,t,sources)=>{if sources.iter().flatten().any(|s|matches!(s,crate::sound_selection::Source::File(_))){log::warn!("[audio] source=builtin reason=sd_playback_unavailable");}tone::melody(t.frequency(),volume,pcm)}};
-            let ok=match plan{Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
+            let ok=match kind {
+                Sound::Test => match tone::synthesize(880,volume,pcm) {
+                    Ok(n) => speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),
+                    Err(_) => false,
+                },
+                Sound::Reminder(_,_,tone,sources) => {
+                    let mut played = false;
+                    for source in sources.into_iter().flatten() {
+                        if super::reminder_stopped() { break; }
+                        match source {
+                            Source::File(path) => match stream_file(
+                                &mut speaker, display, pcm, path, volume,
+                            ).await {
+                                Ok(()) => { played = true; break; }
+                                Err(error) => log::warn!("[audio] source=sd result={:?}", error),
+                            },
+                            Source::Builtin => {
+                                if let Ok(n) = tone::melody(tone.frequency(),volume,pcm) {
+                                    played = speaker.write_dma_async(&mut pcm[..n]).await.is_ok();
+                                }
+                            }
+                        }
+                    }
+                    played || super::reminder_stopped()
+                }
+            };
             sound_done(ok);if !ok{log::warn!("[audio] state=failed reason=dma");}
         }else if !super::ringing(){
             if let Some(data)=clip_take(){

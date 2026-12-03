@@ -28,7 +28,10 @@ pub async fn input(mut touch:TouchTy){
                         continue;
                     }
                     let TouchEnd::Tap(x,y)=event else{continue;};
-                    if qr{face::qr_tap(x,y);}
+                    if screen == Some(Screen::Face) && super::sound::file_playing() {
+                        if face::file_stop_hit(x, y) { let _ = api::execute(Command::StopRinging); }
+                    }
+                    else if qr{face::qr_tap(x,y);}
                     else if screen==Some(Screen::Face)&&!face::bar_visible(){face::reveal_bar();}
                     else if let Some(screen)=screen{
                         match menu::hit_scrolled(screen,x,y,face::drawer_scroll()){

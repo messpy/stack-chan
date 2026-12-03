@@ -30,13 +30,13 @@ pub fn stage_wifi(body: &str, remove: bool) -> Result<(), StorageError> {
 /// Wi-Fi credentials require the separate browser plaintext-at-rest consent.
 pub fn request_commit(allow_wifi:bool)->Result<(),StorageError>{
     if !crate::runtime::save_safe(){return Err(StorageError::Exhausted);}
-    let (volume,sounds,alarms)=crate::runtime::settings_snapshot();
     critical_section::with(|cs|{
         let mut m=MAILBOX.borrow(cs).borrow_mut();
         if m.commit||m.status==Status::Saving{return Err(StorageError::Exhausted);}
         if m.pending.is_some()&&!allow_wifi{return Err(StorageError::Exhausted);}
         let mut s=m.pending.or(m.current).ok_or(StorageError::Unavailable)?;
-        s.volume=volume;s.sounds=sounds;s.alarms=alarms;s.appearance=crate::face::appearance();
+        crate::runtime::snapshot_reminders(&mut s);
+        s.appearance=crate::face::appearance();
         s.encode()?;
         m.pending=Some(s);m.commit=true;m.ready_at=embassy_time::Instant::now().as_millis().saturating_add(800);m.status=Status::Saving;Ok(())
     })

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local authenticated MCP compatibility bridge for the native Rust AP API.
 Optional exclusive USB transport; no cloud, no flash, no automatic service installation.
-SD file playback and legacy Hub-specific operations are deliberately not exposed.
+The direct USB CLI also configures SD reminder sounds.
 """
 import argparse
 import datetime as dt
@@ -51,10 +51,12 @@ class UsbDevice:
         self.token=token
         self.serial=serial.Serial(port,115200,timeout=0.2,write_timeout=2,exclusive=True)
         self.ident=secrets.randbelow(2**31)
-    def call(self,path,method="GET"):
+    def call(self,path,method="GET",*,file=None):
         import time
         self.ident=(self.ident+1)%2**32
-        payload=json.dumps({"id":self.ident,"token":self.token,"method":method,"path":path},separators=(",",":")).encode()+b"\n"
+        request={"id":self.ident,"token":self.token,"method":method,"path":path}
+        if file is not None:request["file"]=file
+        payload=json.dumps(request,ensure_ascii=False,separators=(",",":")).encode("utf-8")+b"\n"
         if len(payload)>512:raise ValueError("USB request too large")
         try:
             if self.serial.write(payload)!=len(payload):raise RuntimeError("USB short write; inspect state before retrying")
@@ -230,14 +232,25 @@ def serve(device,token):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer"))
+    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer","sound-set","sound-list","settings-save","settings-status"))
     p.add_argument("--ap-config",type=Path,default=Path.home()/".config/stackchan/rust-local-ap.json")
     p.add_argument("--usb", metavar="PORT", help="use exclusive USB RPC instead of AP")
     p.add_argument("--at", help="alarm time HH:MM JST")
     p.add_argument("--daily", action="store_true")
     p.add_argument("--id", type=int)
     p.add_argument("--seconds", type=int)
+    p.add_argument("--file", help="SD WAV path for a new alarm over USB")
+    sound=p.add_mutually_exclusive_group()
+    sound.add_argument("--alarm", help="default alarm WAV path or builtin")
+    sound.add_argument("--timer", help="default timer WAV path or builtin")
     args=p.parse_args()
+    has_sound = args.alarm is not None or args.timer is not None
+    if (args.mode=="sound-set") != has_sound:
+        p.error("sound-set requires exactly one of --alarm or --timer")
+    if args.file is not None and args.mode!="alarm-add":
+        p.error("--file is only valid with alarm-add")
+    if not args.usb and (args.file is not None or args.mode in ("sound-set","sound-list","settings-save","settings-status")):
+        p.error("this command requires --usb PORT")
     config=private_json(args.ap_config)
     device=UsbDevice(config.get("usb_token",config.get("web_token")),args.usb) if args.usb else Device(config["web_token"])
     if args.mode=="check":
@@ -258,7 +271,17 @@ def main():
                 now=dt.datetime.fromisoformat(info["localTime"])
                 due=now.replace(hour=h,minute=m,second=0,microsecond=0)
                 if due<=now:due+=dt.timedelta(days=1)
-                result=tools_call(device,"alarm_create",{"when":due.isoformat(),"repeat":"daily" if args.daily else "once"})
+                repeat="daily" if args.daily else "once"
+                if args.file is None:
+                    result=tools_call(device,"alarm_create",{"when":due.isoformat(),"repeat":repeat})
+                else:
+                    result=device.call(f"/api/reminders/alarm/{h}/{m}/{repeat}","POST",file=args.file)
+            elif args.mode=="sound-set":
+                kind,value=("alarm",args.alarm) if args.alarm is not None else ("timer",args.timer)
+                result=device.call(f"/api/sound/{kind}","POST",file=value)
+            elif args.mode=="sound-list":result=device.call("/api/sound")
+            elif args.mode=="settings-save":result=device.call("/api/settings/save","POST")
+            elif args.mode=="settings-status":result=device.call("/api/settings/status")
             elif args.mode=="alarm-list":result=rows(device)
             elif args.mode=="alarm-delete":result=tools_call(device,"reminder_cancel",{"id":args.id})
             elif args.mode=="alarm-stop":result=tools_call(device,"alarm_stop",{})
