@@ -1,10 +1,11 @@
 """Historical identity tests; synthetic files only, no connected device."""
 import hashlib
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
 from backup_check import LEGACY_CORES3, sha256
-from identity_from_backup import discover_backup, expected_mac, FILES, CAPACITY
+from identity_from_backup import auto_mac, discover_backup, expected_mac, FILES, CAPACITY
 import struct
 
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -31,7 +32,6 @@ class HistoricalIdentityTests(unittest.TestCase):
         self.assertEqual(expected_mac(self.root),MAC)
         self.assertEqual((self.root/"SHA256SUMS").read_bytes(),original)
     def test_discovery_refuses_conflicting_verified_devices(self):
-        import shutil
         first = self.root / "rust-flash-first"
         first.mkdir()
         for f in self.root.iterdir():
@@ -53,5 +53,27 @@ class HistoricalIdentityTests(unittest.TestCase):
         with (self.root/"flash.bin").open("r+b") as f:f.write(b"changed")
         with self.assertRaisesRegex(ValueError,"checksum mismatch"):
             expected_mac(self.root)
+
+    def test_auto_single_identity(self):
+        duplicate = self.root / "duplicate"
+        duplicate.mkdir()
+        for name in (*FILES, "SHA256SUMS", "flash-id.log", "backup.log", "verify.log"):
+            shutil.copyfile(self.root / name, duplicate / name)
+        self.assertEqual(auto_mac(self.root), MAC)
+
+    def test_auto_ambiguous_identity(self):
+        duplicate = self.root / "duplicate"
+        duplicate.mkdir()
+        for name in (*FILES, "SHA256SUMS", "flash-id.log", "backup.log", "verify.log"):
+            shutil.copyfile(self.root / name, duplicate / name)
+        for name in ("flash-id.log", "backup.log", "verify.log"):
+            (duplicate / name).write_text("MAC: 11:22:33:44:55:66\n")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            auto_mac(self.root)
+
+    def test_auto_corrupt_only(self):
+        (self.root / "SHA256SUMS").write_text("invalid")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            auto_mac(self.root)
 
 if __name__=="__main__":unittest.main()

@@ -242,6 +242,34 @@ class Session:
         verify(self.run, self.mac)
         return (self.run / "flash.bin").read_bytes()
 
+    def update_backup(self, image_size):
+        """Verify the rollback sectors and retain a transient comparison snapshot."""
+        self.identity("flash-id")
+        self.security("security")
+        snapshot = self.run / "before-snapshot.bin"
+        log = self.esp("snapshot", "read-flash", "0", "ALL", snapshot)
+        require(macs(log) == {self.mac}, "snapshot chip MAC mismatch")
+        before = snapshot.read_bytes()
+        app = select_app(before, image_size)
+        if self.args.provision_settings and settings_table(before) is not None:
+            raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
+        start = app["offset"]
+        length = ((image_size + SECTOR - 1) // SECTOR) * SECTOR
+        saved = self.run / "app-before.bin"
+        saved.write_bytes(before[start:start+length])
+        verified = self.run / "app-verify.bin"
+        log = self.esp("app-backup-verify", "read-flash", hex(start), hex(length), verified)
+        require(macs(log) == {self.mac}, "app backup chip MAC mismatch")
+        require(verified.stat().st_size == length and sha256(saved) == sha256(verified),
+                "independent app backup reads differ")
+        (self.run / "app-backup.json").write_text(json.dumps({
+            "mac": self.mac, "offset": start, "size": length,
+            "partition_sha256": hashlib.sha256(before[0x8000:0x9000]).hexdigest(),
+            "sha256": sha256(saved), "snapshot_sha256": hashlib.sha256(before).hexdigest()
+        }, indent=2) + "\n")
+        print("[INFO] PASS STEP=APP_BACKUP_VERIFY; exact overwritten sectors verified", flush=True)
+        return before
+
     def build(self):
         self.step = "build"
         build_root = self.args.source_root.resolve() / "firmware-rust/device" if self.args.source_root else ROOT
@@ -318,7 +346,7 @@ class Session:
         require(len(data) == size, "flash range length mismatch")
         return data
 
-    def flash(self, image, offset, prefix="", full=True):
+    def flash(self, image, offset, prefix=""):
         self.identity(prefix+"prewrite-identity")
         self.security(prefix+"prewrite-security")
         self.identity(prefix+"final-identity")
@@ -326,8 +354,6 @@ class Session:
         self.write_started = True
         log = self.esp(prefix+"write", "write-flash", hex(offset), image)
         require(macs(log) == {self.mac}, "write chip MAC not confirmed")
-        if not full:
-            return self.read_range(prefix+"readback", offset, image.stat().st_size)
         log = self.esp(prefix+"readback", "read-flash", "0", "ALL", self.run / (prefix+"after.bin"))
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
         return (self.run / (prefix+"after.bin")).read_bytes()
@@ -395,6 +421,35 @@ class Session:
             raise ValueError("face alive; ordered startup not verified")
         print("[INFO] PASS STEP=BOOT_LOG; visual and functional hardware tests remain")
 
+    def restore_app(self, source):
+        self.step = "restore_app_source"
+        receipt = json.loads((source / "app-backup.json").read_text())
+        require(isinstance(receipt, dict), "invalid app backup receipt")
+        require(receipt.get("mac") == self.mac, "app backup chip identity mismatch")
+        image = source / "app-before.bin"
+        duplicate = source / "app-verify.bin"
+        require(all(p.is_file() and not p.is_symlink() for p in (image, duplicate)),
+                "missing or unsafe app backup")
+        data = image.read_bytes()
+        length = receipt.get("size")
+        require(type(length) is int and length == len(data) and length > 0 and length % SECTOR == 0,
+                "invalid app backup length")
+        require(sha256(image) == sha256(duplicate) == receipt.get("sha256"),
+                "app backup checksum mismatch")
+        before = self.backup()
+        require(hashlib.sha256(before[0x8000:0x9000]).hexdigest() == receipt.get("partition_sha256"),
+                "partition table changed since app backup")
+        app = select_app(before, length)
+        require(app["offset"] == receipt.get("offset"), "app backup offset mismatch")
+        require(data[0] == 0xe9, "invalid original app header")
+        local = self.run / "restore-app.bin"
+        local.write_bytes(data)
+        require(sha256(local) == receipt.get("sha256"), "restore image checksum mismatch")
+        after = self.flash(local, app["offset"])
+        compare_app_write(before, after, app, data)
+        print("[INFO] PASS STEP=RESTORE_APP_READBACK; non-app sectors unchanged")
+        self.boot()
+
     def execute(self):
         if self.args.mode == "boot":
             self.boot(reset=self.args.reset_boot)
@@ -403,6 +458,9 @@ class Session:
             self.step = "restore_source"
             source = self.args.backup.resolve()
             require(source.is_dir(), "backup directory missing")
+            if (source / "app-backup.json").is_file():
+                self.restore_app(source)
+                return
             checks = (source / "SHA256SUMS").read_text().splitlines()
             for name in ("flash.bin", "verify.bin", "partition-table.bin", "partition-table.json"):
                 require(sha256(source / name) + "  " + name in checks,
@@ -440,23 +498,15 @@ class Session:
         elif self.args.provision_settings:
             raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
 
-        # Full recovery evidence is required for first enrollment.
-        before = self.backup() if not self.args.identity_backup else None
-        if before is not None:
-            require(sector == before[0x8000:0x9000], "partition table changed during preflight")
-            app = select_app(before, len(data))
-        else:
-            app = select_app_ranges(sector, len(data),
-                lambda offset, size: self.read_range(f"preflight-{offset:x}", offset, size))
-        span = (len(data) + SECTOR - 1) // SECTOR * SECTOR
-        if before is None:
-            previous = self.read_range("app-before", app["offset"], span)
-            (self.run / "app-before.sha256").write_text(hashlib.sha256(previous).hexdigest() + "\n")
+        full_backup = self.args.identity_backup is None
+        before = self.backup() if full_backup else self.update_backup(len(data))
+        require(sector == before[0x8000:0x9000], "partition table changed during preflight")
+        app = select_app(before, len(data))
         print("[INFO] APP_OFFSET=" + hex(app["offset"]) + " APP_SIZE=" + str(app["size"]), flush=True)
         (self.run / "plan.json").write_text(json.dumps({
             "app": app, "image_sha256": sha256(image), "image_size": len(data),
             "identity_backup": str(self.args.identity_backup) if self.args.identity_backup else None,
-            "full_backup": before is not None,
+            "full_backup": full_backup,
         }, indent=2) + "\n")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write", flush=True)
@@ -464,15 +514,16 @@ class Session:
             return
         require(sha256(image) == (self.run / "rust-app.sha256").read_text().strip(),
                 "application image changed")
-        after = self.flash(image, app["offset"], full=before is not None)
+        after = self.flash(image, app["offset"])
         self.step = "verify_readback"
-        if before is not None:
-            compare_app_write(before, after, app, data)
-        else:
-            require(hashlib.sha256(after).digest() == hashlib.sha256(data).digest(), "app SHA256 readback differs")
-            require(self.read_range("partition-after", 0x8000, SECTOR) == sector, "partition table changed")
+        compare_app_write(before, after, app, data)
         print("[INFO] PASS STEP=FLASH_READBACK", flush=True)
         self.boot()
+        # Retain full snapshot on any failure; successful ordinary updates keep
+        # the independently verified overwritten sectors and diagnostic receipt.
+        if (self.run / "app-backup.json").is_file():
+            (self.run / "before-snapshot.bin").unlink()
+            (self.run / "after.bin").unlink()
 
 
 def main():
@@ -486,7 +537,7 @@ def main():
     p.add_argument("--wifi-config", type=Path)
     p.add_argument("--backup", type=Path)
     p.add_argument("--resume-run", type=Path, help="reuse prior private successful build, reconvert ELF and verify SHA256")
-    p.add_argument("--provision-settings",action="store_true",help="explicitly append dedicated settings partition to verified legacy layout")
+    p.add_argument("--provision-settings",action="store_true",help="require an existing compatible settings partition; new provisioning is blocked")
     p.add_argument("--reset-boot", action="store_true", help="reset the verified ROM device before boot-only capture")
     p.add_argument("--seconds", type=int, default=180)
     p.add_argument("--yes", action="store_true", help="approve reset/backup and requested write")

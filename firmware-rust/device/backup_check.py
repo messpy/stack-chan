@@ -29,9 +29,9 @@ LEGACY_CORES3 = (
 # Preserve the legacy aligned layouts and the historically provisioned offset.
 SETTINGS_ENTRY = ("scsettings", 1, 0x40, 0xff0000, 0x2000, 0)
 SETTINGS_ENTRIES = (
-    ("scsettings", 1, 0x40, 0xff9000, 0x2000, 0),
     *(("scsettings", 1, 0x40, offset, 0x2000, 0)
       for offset in range(0xff0000, 0x1000000, 0x2000)),
+    ("scsettings", 1, 0x40, 0xff9000, 0x2000, 0),
 )
 LEGACY_LAYOUTS = (LEGACY_CORES3, *(LEGACY_CORES3 + (entry,) for entry in SETTINGS_ENTRIES))
 

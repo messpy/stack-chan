@@ -34,6 +34,8 @@ while [ "$#" -gt 0 ]; do
                 --seconds) SECONDS_CAPTURE="$2";;
             esac
             shift 2;;
+        --pr131) PR131=yes; shift;;
+        --provision-settings) PROVISION=yes; shift;;
         --local-ap) LOCAL_AP=yes; shift;;
         *) fatal "unknown option: $1";;
     esac

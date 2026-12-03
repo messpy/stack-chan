@@ -6,6 +6,9 @@ import struct
 import tempfile
 from unittest.mock import Mock
 import unittest
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 spec = importlib.util.spec_from_file_location("flash_cores3", Path(__file__).with_name("flash-cores3.py"))
 flash = importlib.util.module_from_spec(spec)
@@ -49,8 +52,13 @@ class FlashPlanTests(unittest.TestCase):
         rows = b"".join(map(pack_entry, LEGACY_CORES3))
         data[0x8000:0x8000+len(rows)] = rows
         legacy_offset = SETTINGS_ENTRY[3]
-        preferred_offset = SETTINGS_ENTRIES[0][3]
+        preferred_offset = next(entry[3] for entry in SETTINGS_ENTRIES if entry[3] == 0xff9000)
         data[legacy_offset] = 0x12
+        # Mark all aligned candidates occupied, leaving the historical
+        # 4 KiB-aligned pair erased. Use a byte outside that pair in overlaps.
+        for entry in SETTINGS_ENTRIES[:-1]:
+            base = entry[3]
+            data[base + (0x1000 if base == 0xffa000 else 0)] = 0x12
         table = flash.settings_table(data)
         self.assertEqual(table[:len(rows)], rows)
         self.assertEqual(partition_table(table, len(data))[-1]["offset"], preferred_offset)
@@ -77,7 +85,7 @@ class FlashPlanTests(unittest.TestCase):
             read.assert_not_called()
         with self.assertRaisesRegex(ValueError, "not supported by the selected firmware"):
             flash.settings_table_ranges(
-                (rows + pack_entry(SETTINGS_ENTRIES[0])).ljust(flash.SECTOR, b"\xff"),
+                (rows + pack_entry(SETTINGS_ENTRIES[-1])).ljust(flash.SECTOR, b"\xff"),
                 read, (SETTINGS_ENTRY,))
 
     def test_exported_legacy_source_limits_provisioning(self):
@@ -161,6 +169,87 @@ class FlashPlanTests(unittest.TestCase):
         image[12] = 0
         with self.assertRaisesRegex(ValueError, "ESP32-S3"):
             flash.check_image(image)
+
+
+class UpdateBackupTests(unittest.TestCase):
+    def session(self, before, provision=False, corrupt=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = flash.Session.__new__(flash.Session)
+        session.run = Path(tmp.name)
+        session.mac = "aa:bb:cc:dd:ee:ff"
+        session.args = SimpleNamespace(provision_settings=provision)
+        session.identity = Mock()
+        session.security = Mock()
+        session.backup = Mock(return_value=before)
+        def esp(name, command, offset, length, path):
+            self.assertEqual(command, "read-flash")
+            if length == "ALL":
+                data = before
+            else:
+                start = int(offset, 16)
+                data = before[start:start+int(length, 16)]
+                if corrupt:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+            path.write_bytes(data)
+            return "MAC: " + session.mac
+        session.esp = Mock(side_effect=esp)
+        return session
+
+    def test_normal_update(self):
+        before = fixture()
+        session = self.session(before)
+        self.assertEqual(session.update_backup(5000), before)
+        session.backup.assert_not_called()
+        self.assertEqual((session.run / "app-before.bin").read_bytes(), before[0x10000:0x12000])
+        self.assertTrue((session.run / "app-backup.json").is_file())
+
+    def test_mismatch_stops(self):
+        session = self.session(fixture(), corrupt=True)
+        with self.assertRaisesRegex(ValueError, "reads differ"):
+            session.update_backup(5000)
+        self.assertFalse((session.run / "app-backup.json").exists())
+
+    def test_unverified_provision_is_blocked(self):
+        before = bytearray(b"\xff" * flash.CAPACITY)
+        before[0] = before[0x10000] = 0xe9
+        for i, (name, k, sub, base, size, flags) in enumerate(flash.LEGACY_CORES3):
+            struct.pack_into("<HBBII16sI", before, 0x8000 + i*32,
+                             0x50aa, k, sub, base, size, name.encode(), flags)
+        session = self.session(bytes(before), provision=True)
+        with self.assertRaisesRegex(ValueError, "ownership unverified"):
+            session.update_backup(5000)
+        session.backup.assert_not_called()
+        self.assertFalse((session.run / "app-backup.json").exists())
+
+
+    def test_restore_verified_app(self):
+        before = fixture()
+        session = self.session(before)
+        session.update_backup(5000)
+        session.flash = Mock(return_value=before)
+        session.boot = Mock()
+        session.restore_app(session.run)
+        session.flash.assert_called_once_with(session.run / "restore-app.bin", 0x10000)
+        session.boot.assert_called_once()
+
+    def test_restore_corrupt_backup_refused(self):
+        session = self.session(fixture())
+        session.update_backup(5000)
+        (session.run / "app-before.bin").write_bytes(b"\x00" * 8192)
+        session.flash = Mock()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            session.restore_app(session.run)
+        session.flash.assert_not_called()
+
+    def test_restore_changed_partition_refused(self):
+        session = self.session(fixture())
+        session.update_backup(5000)
+        session.backup.return_value = fixture(app_size=0x300000)
+        session.flash = Mock()
+        with self.assertRaisesRegex(ValueError, "partition table changed"):
+            session.restore_app(session.run)
+        session.flash.assert_not_called()
 
 
 if __name__ == "__main__":
