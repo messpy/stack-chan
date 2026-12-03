@@ -48,7 +48,7 @@ pub async fn audio(mut speaker:SpeakerTy){
     let pcm=&mut PCM.init_with(||Buffer([0;MELODY_BYTES])).0;
     loop{
         if let Some((kind,volume))=take_sound(){
-            let plan=match kind{Sound::Test=>tone::synthesize(880,volume,pcm),Sound::Reminder(_,t)=>tone::melody(t.frequency(),volume,pcm)};
+            let plan=match kind{Sound::Test=>tone::synthesize(880,volume,pcm),Sound::Reminder(_,t,sources)=>{if sources.iter().flatten().any(|s|matches!(s,crate::sound_selection::Source::File(_))){log::warn!("[audio] source=builtin reason=sd_playback_unavailable");}tone::melody(t.frequency(),volume,pcm)}};
             let ok=match plan{Ok(n)=>speaker.write_dma_async(&mut pcm[..n]).await.is_ok(),Err(_)=>false};
             sound_done(ok);if !ok{log::warn!("[audio] state=failed reason=dma");}
         }else if !super::ringing(){
