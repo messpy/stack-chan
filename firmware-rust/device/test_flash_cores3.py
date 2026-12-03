@@ -50,10 +50,12 @@ class FlashPlanTests(unittest.TestCase):
         table=flash.settings_table(data)
         self.assertEqual(table[:len(rows)],rows)
         self.assertEqual(partition_table(table,len(data))[-1]["offset"],SETTINGS_ENTRY[3])
-        data[0xff0000]=0
+        for candidate in flash.SETTINGS_ENTRIES:
+            data[candidate[3]]=0
         with self.assertRaisesRegex(ValueError,"not erased"):
             flash.settings_table(data)
-        data[0xff0000]=0xff
+        for candidate in flash.SETTINGS_ENTRIES:
+            data[candidate[3]]=0xff
         data[0x8000:0x9000]=table
         self.assertIsNone(flash.settings_table(data))
         self.assertEqual(flash.select_app(data,797056)["offset"],0x10000)
