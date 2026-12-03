@@ -5,7 +5,7 @@ pub struct SoundPath { bytes: [u8; 96], len: u8 }
 impl SoundPath {
     pub fn parse(path: &str) -> Option<Self> {
         let relative = path.strip_prefix("/sd/")?;
-        if path.len() > 96 || !relative.to_ascii_lowercase().ends_with(".wav") { return None; }
+        if path.len() > 96 || !relative.as_bytes().get(relative.len().saturating_sub(4)..).is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".wav")) { return None; }
         if relative.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.bytes().any(|b| b < 32 || b == 127 || b == b'\\' || b == b':' || b == b'"')) { return None; }
         let mut bytes = [0; 96];
         bytes[..path.len()].copy_from_slice(path.as_bytes());
