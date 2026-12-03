@@ -24,3 +24,6 @@ mod storage;
 mod api;
 
 mod usb_rpc;
+
+mod sound_path;
+mod sound_selection;
