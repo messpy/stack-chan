@@ -147,15 +147,16 @@ class UpdateBackupTests(unittest.TestCase):
             session.update_backup(5000)
         self.assertFalse((session.run / "app-backup.json").exists())
 
-    def test_provision_uses_full_backup(self):
+    def test_unverified_provision_is_blocked(self):
         before = bytearray(b"\xff" * flash.CAPACITY)
         before[0] = before[0x10000] = 0xe9
         for i, (name, k, sub, base, size, flags) in enumerate(flash.LEGACY_CORES3):
             struct.pack_into("<HBBII16sI", before, 0x8000 + i*32,
                              0x50aa, k, sub, base, size, name.encode(), flags)
         session = self.session(bytes(before), provision=True)
-        session.update_backup(5000)
-        session.backup.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "ownership unverified"):
+            session.update_backup(5000)
+        session.backup.assert_not_called()
         self.assertFalse((session.run / "app-backup.json").exists())
 
 

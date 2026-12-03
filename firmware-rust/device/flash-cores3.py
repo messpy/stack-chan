@@ -188,8 +188,7 @@ class Session:
         before = snapshot.read_bytes()
         app = select_app(before, image_size)
         if self.args.provision_settings and settings_table(before) is not None:
-            # A partition-table change requires the original full recovery procedure.
-            return self.backup()
+            raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
         start = app["offset"]
         length = ((image_size + SECTOR - 1) // SECTOR) * SECTOR
         saved = self.run / "app-before.bin"
