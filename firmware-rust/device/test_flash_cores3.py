@@ -4,6 +4,9 @@ import importlib.util
 from pathlib import Path
 import struct
 import unittest
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 spec = importlib.util.spec_from_file_location("flash_cores3", Path(__file__).with_name("flash-cores3.py"))
 flash = importlib.util.module_from_spec(spec)
@@ -103,6 +106,57 @@ class FlashPlanTests(unittest.TestCase):
         image[12] = 0
         with self.assertRaisesRegex(ValueError, "ESP32-S3"):
             flash.check_image(image)
+
+
+class UpdateBackupTests(unittest.TestCase):
+    def session(self, before, provision=False, corrupt=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        session = flash.Session.__new__(flash.Session)
+        session.run = Path(tmp.name)
+        session.mac = "aa:bb:cc:dd:ee:ff"
+        session.args = SimpleNamespace(provision_settings=provision)
+        session.identity = Mock()
+        session.security = Mock()
+        session.backup = Mock(return_value=before)
+        def esp(name, command, offset, length, path):
+            self.assertEqual(command, "read-flash")
+            if length == "ALL":
+                data = before
+            else:
+                start = int(offset, 16)
+                data = before[start:start+int(length, 16)]
+                if corrupt:
+                    data = bytes([data[0] ^ 1]) + data[1:]
+            path.write_bytes(data)
+            return "MAC: " + session.mac
+        session.esp = Mock(side_effect=esp)
+        return session
+
+    def test_normal_update(self):
+        before = fixture()
+        session = self.session(before)
+        self.assertEqual(session.update_backup(5000), before)
+        session.backup.assert_not_called()
+        self.assertEqual((session.run / "app-before.bin").read_bytes(), before[0x10000:0x12000])
+        self.assertTrue((session.run / "app-backup.json").is_file())
+
+    def test_mismatch_stops(self):
+        session = self.session(fixture(), corrupt=True)
+        with self.assertRaisesRegex(ValueError, "reads differ"):
+            session.update_backup(5000)
+        self.assertFalse((session.run / "app-backup.json").exists())
+
+    def test_provision_uses_full_backup(self):
+        before = bytearray(b"\xff" * flash.CAPACITY)
+        before[0] = before[0x10000] = 0xe9
+        for i, (name, k, sub, base, size, flags) in enumerate(flash.LEGACY_CORES3):
+            struct.pack_into("<HBBII16sI", before, 0x8000 + i*32,
+                             0x50aa, k, sub, base, size, name.encode(), flags)
+        session = self.session(bytes(before), provision=True)
+        session.update_backup(5000)
+        session.backup.assert_called_once()
+        self.assertFalse((session.run / "app-backup.json").exists())
 
 
 if __name__ == "__main__":
