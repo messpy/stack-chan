@@ -14,6 +14,10 @@ STAGES = (
 def validate(log):
     lines = log.splitlines()
     starts = [i for i, line in enumerate(lines) if STAGES[0] in line]
+    if not starts:
+        for line in lines:
+            if "stack pointer out of range:" in line:
+                raise ValueError("Core 0 startup stack out of range before first boot marker")
     if len(starts) != 1:
         raise ValueError(f"expected exactly one face-only boot, found {len(starts)}")
     lines = lines[starts[0]:]
