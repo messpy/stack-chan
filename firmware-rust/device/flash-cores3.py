@@ -19,6 +19,7 @@ import tempfile
 import time
 
 from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
+from identity_from_backup import expected_mac
 from check_boot import validate as validate_boot, validate_late_capture
 
 ROOT = Path(__file__).resolve().parent
@@ -43,14 +44,19 @@ def security_ok(log):
 def select_app(flash, image_size):
     """Only unambiguous default boot selection, with existing table preserved."""
     require(len(flash) == CAPACITY, "expected 16 MiB CoreS3 flash")
-    require(flash[0] == 0xe9, "existing bootloader image not recognized")
-    entries = partition_table(flash[0x8000:0x9000], len(flash))
+    return select_app_ranges(flash[0x8000:0x9000], image_size,
+                             lambda offset, size: flash[offset:offset+size])
+
+
+def select_app_ranges(table, image_size, read):
+    require(read(0, SECTOR)[0] == 0xe9, "existing bootloader image not recognized")
+    entries = partition_table(table, CAPACITY)
     apps = [e for e in entries if e["type"] == 0]
     ota = [e for e in entries if e["type"] == 1 and e["subtype"] == 0]
     require(len(ota) <= 1, "multiple OTA data partitions")
     for e in ota:
         require(e["flags"] == 0 and e["size"] == 8192, "unexpected OTA metadata")
-        require(flash[e["offset"]:e["offset"]+e["size"]] == b"\xff" * e["size"],
+        require(read(e["offset"], e["size"]) == b"\xff" * e["size"],
                 "nonempty OTA metadata; active slot not established")
     factory = [e for e in apps if e["subtype"] == 0]
     first_ota = [e for e in apps if e["subtype"] == 0x10]
@@ -59,7 +65,7 @@ def select_app(flash, image_size):
     app = candidates[0]
     require(app["flags"] == 0 and app["offset"] % 65536 == 0,
             "encrypted or unaligned app partition")
-    require(flash[app["offset"]] == 0xe9, "default slot has no existing ESP image")
+    require(read(app["offset"], SECTOR)[0] == 0xe9, "default slot has no existing ESP image")
     padded = (image_size + SECTOR - 1) // SECTOR * SECTOR
     require(0 < image_size and padded <= app["size"], "image exceeds app partition")
     return app
@@ -68,17 +74,20 @@ def select_app(flash, image_size):
 def settings_table(flash):
     """Only append a dedicated entry to the exact observed legacy layout."""
     require(len(flash)==CAPACITY, "unexpected flash capacity")
-    sector=flash[0x8000:0x9000]
-    entries=partition_table(sector,len(flash))
+    return settings_table_ranges(flash[0x8000:0x9000], lambda offset, size: flash[offset:offset+size])
+
+
+def settings_table_ranges(sector, read):
+    entries=partition_table(sector,CAPACITY)
     rows=tuple((e["label"],e["type"],e["subtype"],e["offset"],e["size"],e["flags"]) for e in entries)
     if rows==LEGACY_CORES3+(SETTINGS_ENTRY,):
         return None
     require(rows==LEGACY_CORES3 and sector[160:]==b"\xff"*(4096-160), "unsupported provisioning layout")
     name,kind,sub,base,size,flags=SETTINGS_ENTRY
-    require(flash[base:base+size]==b"\xff"*size,"settings target is not erased; refusing")
+    require(read(base, size)==b"\xff"*size,"settings target is not erased; refusing")
     entry=struct.pack("<HBBII16sI",0x50aa,kind,sub,base,size,name.encode(),flags)
     result=(sector[:160]+entry).ljust(4096,b"\xff")
-    partition_table(result,len(flash))
+    partition_table(result,CAPACITY)
     return result
 
 def check_image(image):
@@ -111,12 +120,13 @@ class Session:
         self.run = None
         self.last_log = None
         self.write_started = False
+        self.rom_verified = False
         require(sys.platform.startswith("linux"), "Linux required")
         require(os.environ.get("GITHUB_ACTIONS") != "true", "hardware operations forbidden in CI")
         require(MAC_RE.fullmatch(args.mac.lower()), "independently known chip MAC required")
         self.mac = args.mac.lower()
         if args.mode != "boot":
-            require(Path(args.port).is_char_device(), "serial device unavailable")
+            require(not args.port or Path(args.port).is_char_device(), "serial device unavailable")
         for command in ("udevadm", "fuser"):
             require(shutil.which(command), "missing " + command)
         import esptool
@@ -125,6 +135,10 @@ class Session:
             import serial
             require(hasattr(serial, "Serial"), "pyserial required before writing")
         if args.mode != "boot":
+            from serial.tools import list_ports
+            confirmed_port = find_boot_port(list_ports.comports(), self.mac)
+            args.port = args.port or confirmed_port
+            require(Path(args.port).resolve() == Path(confirmed_port).resolve(), "USB serial identity mismatch")
             self.usb = self.usb_path()
             require("usb" in self.usb.lower(), "USB serial device required")
         parent = Path.home() / "Stackchan_Projects/rust-backups"
@@ -137,6 +151,9 @@ class Session:
                                        text=True).strip()
 
     def check_usb(self):
+        from serial.tools import list_ports
+        confirmed_port = find_boot_port(list_ports.comports(), self.mac)
+        require(Path(self.args.port).resolve() == Path(confirmed_port).resolve(), "USB serial identity changed")
         require(self.usb_path() == self.usb, "USB path changed")
         require(subprocess.run(["fuser", "-s", self.args.port]).returncode == 1,
                 "serial busy or fuser failed")
@@ -162,6 +179,36 @@ class Session:
         require(macs(log) == {self.mac}, "chip MAC mismatch")
         require(re.findall(r"Detected flash size:\s*(\d+)\s*MB\b", log, re.I) == ["16"],
                 "unexpected flash capacity")
+        self.rom_verified = True
+
+    def open_boot_link(self, port):
+        import serial
+        link = serial.Serial(baudrate=115200, timeout=0.25, exclusive=True)
+        link.dtr = False
+        link.rts = False
+        link.port = port
+        link.open()
+        return link
+
+    def reset_boot_link(self, link):
+        from esptool.targets import ESP32S3ROM
+        from esptool.util import FatalError
+        try:
+            loader = ESP32S3ROM(link)
+            loader.connect(mode="default-reset", attempts=2, warnings=False)
+            require(loader.read_mac() == tuple(bytes.fromhex(self.mac.replace(":", ""))),
+                    "reset chip MAC mismatch")
+            loader.hard_reset()
+            link.timeout = 0.25
+        except (FatalError, ValueError) as error:
+            raise RuntimeError("automatic reset failed: " + str(error)) from error
+
+    def return_to_app(self):
+        self.step = "return-to-app"
+        self.check_usb()
+        with self.open_boot_link(self.args.port) as link:
+            self.reset_boot_link(link)
+        print("[INFO] PASS STEP=RETURN_TO_APP", flush=True)
 
     def security(self, name):
         log = self.esp(name, "get-security-info")
@@ -179,14 +226,15 @@ class Session:
 
     def build(self):
         self.step = "build"
-        cmd = ["bash", str(ROOT / "build-cores3.sh")]
+        build_root = self.args.source_root.resolve() / "firmware-rust/device" if self.args.source_root else ROOT
+        cmd = ["bash", str(build_root / "build-cores3.sh")]
         if self.args.wifi_config:
             cmd += ["--wifi-config", str(self.args.wifi_config.resolve())]
         log = self.command("build", cmd)
         matches = re.findall(r"^\[INFO\] BUILD PASS: (.+\.elf)$", log, re.M)
         require(len(matches) == 1, "missing unique build receipt")
         elf = Path(matches[0]).resolve()
-        require(elf.is_file() and elf.is_relative_to(ROOT / "runs"), "invalid build path")
+        require(elf.is_file() and elf.is_relative_to(build_root / "runs"), "invalid build path")
         checks = (elf.parent / "SHA256SUMS").read_text()
         require(sha256(elf) + "  " + elf.name in checks.splitlines(), "ELF SHA256 mismatch")
         image = self.run / "rust-app.bin"
@@ -244,7 +292,15 @@ class Session:
         print("[INFO] PASS STEP=RESUME_BUILD; no Rust recompilation", flush=True)
         return image, data
 
-    def flash(self, image, offset, prefix=""):
+    def read_range(self, name, offset, size):
+        path = self.run / (name + ".bin")
+        log = self.esp(name, "read-flash", hex(offset), hex(size), path)
+        require(macs(log) == {self.mac}, "flash read chip MAC mismatch")
+        data = path.read_bytes()
+        require(len(data) == size, "flash range length mismatch")
+        return data
+
+    def flash(self, image, offset, prefix="", full=True):
         self.identity(prefix+"prewrite-identity")
         self.security(prefix+"prewrite-security")
         self.identity(prefix+"final-identity")
@@ -252,9 +308,11 @@ class Session:
         self.write_started = True
         log = self.esp(prefix+"write", "write-flash", hex(offset), image)
         require(macs(log) == {self.mac}, "write chip MAC not confirmed")
+        if not full:
+            return self.read_range(prefix+"readback", offset, image.stat().st_size)
         log = self.esp(prefix+"readback", "read-flash", "0", "ALL", self.run / (prefix+"after.bin"))
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
-        return (self.run / "after.bin").read_bytes()
+        return (self.run / (prefix+"after.bin")).read_bytes()
 
     def boot(self, reset=True):
         self.step = "boot_log"
@@ -276,12 +334,13 @@ class Session:
                             port = find_boot_port(list_ports.comports(), self.mac)
                             require(subprocess.run(["fuser", "-s", port]).returncode == 1,
                                     "serial busy or fuser failed")
-                            link = serial.Serial(port, 115200, timeout=0.25, exclusive=True)
+                            link = self.open_boot_link(port)
                             connections += 1
                             print("[INFO] USB serial connected", flush=True)
                             if reset and not prompted:
-                                print("[ACTION] Press RST now; do not hold BOOT.", flush=True)
                                 prompted = True
+                                print("[ACTION] STEP=usb_reset", flush=True)
+                                self.reset_boot_link(link)
                         chunk = link.read(4096)
                         if chunk:
                             f.write(chunk)
@@ -320,7 +379,7 @@ class Session:
 
     def execute(self):
         if self.args.mode == "boot":
-            self.boot(reset=False)
+            self.boot(reset=self.args.reset_boot)
             return
         if self.args.mode == "restore":
             self.step = "restore_source"
@@ -349,32 +408,63 @@ class Session:
             print("[INFO] PASS STEP=RESTORE_READBACK; press RST and verify original firmware")
             return
         image, data = self.reuse_build() if self.args.resume_run else self.build()
-        before = self.backup()
+        self.identity("flash-id")
+        self.security("security")
         self.step = "partition_compatibility"
-        app = select_app(before, len(data))
-        print("[INFO] APP_OFFSET=" + hex(app["offset"]) + " APP_SIZE=" + str(app["size"]))
+        sector = self.read_range("partition-before", 0x8000, SECTOR)
+        entries = partition_table(sector, CAPACITY)
+        existing_settings = next((e for e in entries if e["label"] == "scsettings"), None)
+        print("[INFO] SETTINGS_PRESENT=" + str(existing_settings is not None), flush=True)
+        table = None
+        if self.args.provision_settings:
+            def read_settings_target(offset, size):
+                return self.read_range("settings-before", offset, size)
+            table = settings_table_ranges(sector, read_settings_target)
+        needs_settings = table is not None
+
+        # Full recovery evidence is required for first enrollment or a table write.
+        before = self.backup() if needs_settings or not self.args.identity_backup else None
+        if before is not None:
+            require(sector == before[0x8000:0x9000], "partition table changed during preflight")
+            app = select_app(before, len(data))
+        else:
+            app = select_app_ranges(sector, len(data),
+                lambda offset, size: self.read_range(f"preflight-{offset:x}", offset, size))
+        if needs_settings:
+            require(table == settings_table(before), "settings provisioning plan changed during backup")
+        span = (len(data) + SECTOR - 1) // SECTOR * SECTOR
+        if before is None:
+            previous = self.read_range("app-before", app["offset"], span)
+            (self.run / "app-before.sha256").write_text(hashlib.sha256(previous).hexdigest() + "\n")
+        print("[INFO] APP_OFFSET=" + hex(app["offset"]) + " APP_SIZE=" + str(app["size"]), flush=True)
         (self.run / "plan.json").write_text(json.dumps({
             "app": app, "image_sha256": sha256(image), "image_size": len(data),
-            "backup_sha256": hashlib.sha256(before).hexdigest(),
+            "identity_backup": str(self.args.identity_backup) if self.args.identity_backup else None,
+            "full_backup": before is not None, "provision_settings": table is not None,
         }, indent=2) + "\n")
-        table=settings_table(before) if self.args.provision_settings else None
-        if table is not None: print("[INFO] Settings provisioning plan: append 8 KiB at 0xff0000; existing entries unchanged")
         if self.args.mode == "check":
-            print("[INFO] PASS STEP=PREFLIGHT; no flash write; press RST to resume original")
+            print("[INFO] PASS STEP=PREFLIGHT; no flash write", flush=True)
+            self.return_to_app()
             return
         require(sha256(image) == (self.run / "rust-app.sha256").read_text().strip(),
                 "application image changed")
-        after = self.flash(image, app["offset"])
+        after = self.flash(image, app["offset"], full=before is not None)
         self.step = "verify_readback"
-        compare_app_write(before, after, app, data)
-        print("[INFO] PASS STEP=FLASH_READBACK; non-app sectors unchanged", flush=True)
+        if before is not None:
+            compare_app_write(before, after, app, data)
+        else:
+            require(hashlib.sha256(after).digest() == hashlib.sha256(data).digest(), "app SHA256 readback differs")
+            require(self.read_range("partition-after", 0x8000, SECTOR) == sector, "partition table changed")
+        print("[INFO] PASS STEP=FLASH_READBACK", flush=True)
         if table is not None:
-            self.step="provision_settings"
-            path=self.run/"settings-partition.bin"
+            self.step = "provision_settings"
+            path = self.run / "settings-partition.bin"
             path.write_bytes(table)
-            final=self.flash(path,0x8000,"settings-")
-            require(final[0x8000:0x9000]==table and final[:0x8000]==after[:0x8000] and final[0x9000:]==after[0x9000:],"partition readback mismatch")
-            print("[INFO] PASS STEP=SETTINGS_PARTITION; all other bytes unchanged",flush=True)
+            require(sha256(path) == hashlib.sha256(table).hexdigest(), "settings table SHA256 differs")
+            final = self.flash(path, 0x8000, "settings-")
+            require(final[0x8000:0x9000] == table and final[:0x8000] == after[:0x8000]
+                    and final[0x9000:] == after[0x9000:], "partition readback mismatch")
+            print("[INFO] PASS STEP=SETTINGS_PARTITION; all other bytes unchanged", flush=True)
         self.boot()
 
 
@@ -382,18 +472,22 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=("check", "write", "restore", "boot"))
-    p.add_argument("--port", default="/dev/ttyACM0")
+    p.add_argument("--port")
+    p.add_argument("--identity-backup", type=Path)
+    p.add_argument("--source-root", type=Path, help="build from an exported source revision")
     p.add_argument("--mac", required=True, help="independently known chip MAC")
     p.add_argument("--wifi-config", type=Path)
     p.add_argument("--backup", type=Path)
     p.add_argument("--resume-run", type=Path, help="reuse prior private successful build, reconvert ELF and verify SHA256")
     p.add_argument("--provision-settings",action="store_true",help="explicitly append dedicated settings partition to verified legacy layout")
+    p.add_argument("--reset-boot", action="store_true", help="reset the verified ROM device before boot-only capture")
     p.add_argument("--seconds", type=int, default=180)
     p.add_argument("--yes", action="store_true", help="approve reset/backup and requested write")
     args = p.parse_args()
     session = None
     try:
         require(not args.provision_settings or args.mode!="restore","provisioning is not restore")
+        require(not args.reset_boot or (args.mode == "boot" and args.yes), "--reset-boot requires boot --yes")
         require(args.yes or args.mode == "boot", "--yes required: even check resets the device")
         require(args.mode != "boot" or not (args.wifi_config or args.resume_run or args.provision_settings),
                 "boot capture does not build or provision")
@@ -402,10 +496,14 @@ def main():
         require(args.mode != "restore" or not args.wifi_config, "no build config for restore")
         require(not args.resume_run or (args.mode != "restore" and not args.wifi_config),
                 "resume is exclusive with restore and new Wi-Fi configuration")
+        if args.identity_backup:
+            require(expected_mac(args.identity_backup) == args.mac.lower(), "historical MAC mismatch")
+        require(not args.source_root or (args.mode in ("check", "write") and not args.resume_run),
+                "source export is only for a new build")
         session = Session(args)
         session.execute()
         return 0
-    except (OSError, ValueError, ImportError, subprocess.SubprocessError, KeyboardInterrupt) as e:
+    except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError, KeyboardInterrupt) as e:
         print("[FATAL] STEP=" + (session.step if session else "preflight") +
               " REASON=" + str(e), file=sys.stderr)
         if session and session.run:
@@ -413,13 +511,19 @@ def main():
             if session.last_log and session.last_log.exists():
                 # The logs may contain network metadata; do not dump unfiltered secrets.
                 print("[INFO] FAILED_LOG=" + str(session.last_log), file=sys.stderr)
+                print("[INFO] LOG_TAIL (safe diagnostics)", file=sys.stderr)
+                lines = session.last_log.read_text(errors="replace").splitlines()[-80:]
+                for line in [line for line in lines if re.match(
+                    r"^\[(?:FATAL|WARN|INFO)\] (?:STEP=|PASS STEP=|RUN=|LOG=)|^A fatal error occurred:", line
+                )][-12:]:
+                    print(line, file=sys.stderr)
             if session.write_started:
                 print("[WARN] Write attempted; do not assume boot success. Keep backup; use restore mode.", file=sys.stderr)
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            try:
-                input("Enterで終了: ")
-            except (EOFError, KeyboardInterrupt):
-                pass
+            elif session.rom_verified and session.step not in ("before-return-to-app", "return-to-app"):
+                try:
+                    session.return_to_app()
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as reset_error:
+                    print(f"[WARN] STEP=RETURN_TO_APP REASON={reset_error} LOG={session.last_log}", file=sys.stderr)
         return 1
 
 

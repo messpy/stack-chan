@@ -3,6 +3,8 @@ import hashlib
 import importlib.util
 from pathlib import Path
 import struct
+import tempfile
+from unittest.mock import Mock
 import unittest
 
 spec = importlib.util.spec_from_file_location("flash_cores3", Path(__file__).with_name("flash-cores3.py"))
@@ -58,6 +60,16 @@ class FlashPlanTests(unittest.TestCase):
         self.assertIsNone(flash.settings_table(data))
         self.assertEqual(flash.select_app(data,797056)["offset"],0x10000)
 
+    def test_range_preflight_reads_only_boot_metadata(self):
+        data = fixture(ota=True)
+        reads = []
+        def read(offset, size):
+            reads.append((offset, size))
+            return data[offset:offset + size]
+        app = flash.select_app_ranges(data[0x8000:0x9000], 12345, read)
+        self.assertEqual(app["offset"], 0x10000)
+        self.assertEqual(reads, [(0, 4096), (0xe000, 8192), (0x10000, 4096)])
+
     def test_active_ota_refused(self):
         with self.assertRaisesRegex(ValueError, "nonempty OTA"):
             flash.select_app(fixture(True, True), 12345)
@@ -85,6 +97,23 @@ class FlashPlanTests(unittest.TestCase):
         old = fixture()
         with self.assertRaisesRegex(ValueError, "readback differs"):
             flash.compare_app_write(old, old, flash.select_app(old, 100), b"\0" * 100)
+
+    def test_settings_readback_uses_the_settings_capture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            session = flash.Session.__new__(flash.Session)
+            session.run = Path(temp)
+            session.mac = "aa:bb:cc:dd:ee:ff"
+            session.identity = Mock()
+            session.security = Mock()
+            def esp(name, *args):
+                if name == "settings-readback":
+                    args[-1].write_bytes(b"settings readback")
+                return "MAC: " + session.mac
+            session.esp = esp
+            (session.run / "after.bin").write_bytes(b"initial app readback")
+            table = session.run / "settings-partition.bin"
+            table.write_bytes(b"settings")
+            self.assertEqual(session.flash(table, 0x8000, "settings-"), b"settings readback")
 
     def test_security_fail_closed(self):
         ok = "Secure Boot: Disabled\nFlash Encryption: Disabled\n"

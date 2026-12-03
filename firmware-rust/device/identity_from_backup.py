@@ -3,7 +3,6 @@
 Never reads a connected device, never rewrites the manifest, and never accepts
 a MAC from the device about to be flashed as the expected identity.
 """
-import re
 import sys
 from pathlib import Path
 from backup_check import macs, sha256, partition_table
@@ -43,11 +42,31 @@ def expected_mac(run):
         raise ValueError("historical chip identity mismatch")
     return identities[0]
 
+def discover_backup(base):
+    """Select the newest verified backup only when all valid identities agree."""
+    valid = []
+    for run in Path(base).glob("rust-flash-*"):
+        if run.is_symlink() or not run.is_dir():
+            continue
+        try:
+            valid.append((run.stat().st_mtime, run, expected_mac(run)))
+        except (OSError, ValueError):
+            continue
+    if not valid:
+        raise ValueError("no verified historical CoreS3 identity; cannot enroll from live USB alone")
+    if len({mac for _, _, mac in valid}) != 1:
+        raise ValueError("historical backups identify multiple devices")
+    return max(valid)[1]
+
+
 if __name__ == "__main__":
     try:
         if len(sys.argv) != 2:
             raise ValueError("one previously verified backup directory required")
-        print(expected_mac(sys.argv[1]))
+        if sys.argv[1] == "--discover":
+            print(discover_backup(Path.home() / "Stackchan_Projects/rust-backups"))
+        else:
+            print(expected_mac(sys.argv[1]))
     except (OSError, ValueError, UnicodeError) as e:
         print("[FATAL] STEP=HISTORICAL_IDENTITY REASON=" + str(e), file=sys.stderr)
         sys.exit(1)

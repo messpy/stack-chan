@@ -284,14 +284,33 @@ Tap the top-right menu icon for a 160px right Drawer; tap its left-side apps ico
 Closing AP without a usable STA return switches to unconnected STA (radio remains initialized); open AP again from the existing Wi-Fi screen. Uncommitted profile changes are discarded. Flash writes remain disabled. Sleep face follows the original 10-minute dots and 30-minute Zzz overlay; touch or busy activity wakes it. The chip remains awake so alarms and timers continue. Physical verification required.
 
 ## Integrated local Rust update (supersedes earlier face-only instructions)
-Use a clean dedicated checkout of stackchan-super-rust at an explicitly verified full commit, never the legacy ~/stackchan.sh TypeScript path. After installing the ESP Xtensa toolchain, run:
+Run from the dedicated Rust checkout with the ESP Xtensa toolchain installed.
 
-    bash firmware-rust/device/update-cores3.sh --write --yes --commit FULL_COMMIT_SHA --mac EXPECTED_MAC --port /dev/ttyACM0 --local-ap
+    bash firmware-rust/device/update-cores3.sh --write --yes --pr131 --local-ap --provision-settings
 
-`--check` instead of `--write` builds and performs the same verified backup/partition planning, without writing flash (USB reset still occurs). `--local-ap` creates or reuses a mode-0600 file at ~/.config/stackchan/rust-local-ap.json, with random dedicated AP credentials and web token. Starts offline; activate AP from Wi-Fi menu; no servo, IR, or mic opt-in by default. `--wifi-config` instead uses a private explicit configuration outside the repository. No fixture credentials. Uses a private esptool 5.1.0/pyserial 3.5 venv, host and Python regression tests, verified local build and app-only write, full readback and manual RST/180-second startup capture. All device data, logs and credentials stay local. Nonempty OTA metadata, security flags, identity mismatch, missing toolchain or app partition size mismatch stop before write. Do not erase/repartition to bypass. A passing build is not proof of compatible partitions or boot. No automatic GitHub merge or physical write is performed by CI. Flash settings persistence remains disabled.
+The updater fetches PR #131 from messpy, exports the fetched commit for the
+tests and build, and keeps the working checkout in place. Add `--commit`
+with a full SHA to require that exact PR tip. It finds and SHA256-verifies
+local identity backups under `~/Stackchan_Projects/rust-backups`, then matches
+both the USB serial identity and the ROM chip MAC. Backup discovery fails if
+verified backups disagree or no independent identity is available.
+
+Routine updates retain the affected app sectors and verify the new image
+and preserved partition table without taking another full backup.
+`--provision-settings` takes a fresh, double-read verified full backup only
+when the dedicated partition is missing. Provisioning requires the exact
+legacy layout and an erased reserved range. Existing settings are preserved.
+An independently known MAC can also be passed to the lower-level workflow
+when an initial recovery backup is needed.
+
+The private `--local-ap` profile starts with Wi-Fi off. After SHA256-verified
+readback the updater resets via USB and checks ordered startup and progressing
+face heartbeats. Step diagnostics and raw logs stay in private run directories.
+`--check` performs planning without writing and resets back to the installed
+app after the inspection.
 
 ## Legacy CoreS3 table and resume without rebuilding
-Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. Fresh double read/SHA256, chip identity, security, app image fit and full readback remain mandatory. No table or data partition rewrite. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
+Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. For settings provisioning, a fresh double read, SHA256, chip identity, security and full readback are required. Only the dedicated settings entry may be appended. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
 
 
 ## Simultaneous AP QR codes and browser categories (current behavior)
