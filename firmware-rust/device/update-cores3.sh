@@ -11,11 +11,10 @@ fatal() {
         grep -E '^\[(INFO|ACTION|CHECK|WARN|FATAL)\] (STEP=|PASS STEP=|PRIVATE_LOG_DIR=|FAILED_LOG=|Write attempted|BUILD PASS:)' "$LOG" | tail -20 >&2
         printf '[INFO] PRIVATE_LOG=%s\n' "$LOG" >&2
     fi
-    if [ -t 0 ] && [ -t 1 ]; then read -r -p 'Enterで終了: ' _; fi
     exit 1
 }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || fatal "repository not found"
-MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180
+MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180 PROVISION= PR131=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --check|--write) [ -z "$MODE" ] || fatal "duplicate mode"; MODE="${1#--}"; shift;;
@@ -31,12 +30,18 @@ while [ "$#" -gt 0 ]; do
                 --seconds) SECONDS_CAPTURE="$2";;
             esac
             shift 2;;
+        --pr131) PR131=yes; shift;;
+        --provision-settings) PROVISION=yes; shift;;
         --local-ap) LOCAL_AP=yes; shift;;
         *) fatal "unknown option: $1";;
     esac
 done
 [ -n "$MODE" ] && [ "$YES" = yes ] || fatal "specify --check or --write and --yes"
 [ -z "$MAC" ] || [ -z "$IDENTITY_BACKUP" ] || fatal "choose --mac or --identity-backup"
+if [ -z "$MAC" ] && [ -z "$IDENTITY_BACKUP" ]; then
+    STEP=historical_identity
+    MAC="$(python3 "$ROOT/firmware-rust/device/identity_from_backup.py" --auto "$HOME/Stackchan_Projects/rust-backups")" || fatal "no unique verified historical identity"
+fi
 if [ -n "$IDENTITY_BACKUP" ]; then
     STEP=historical_identity
     echo "[CHECK] STEP=$STEP"
@@ -44,6 +49,11 @@ if [ -n "$IDENTITY_BACKUP" ]; then
     echo "[INFO] PASS STEP=historical_identity; fresh device identity will be compared before writing"
 fi
 [[ "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || fatal "independently known --mac or --identity-backup required"
+if [ "$PR131" = yes ]; then
+    [ -z "$EXPECTED" ] || fatal "choose --pr131 or --commit"
+    STEP=pr_identity
+    EXPECTED="$(git ls-remote --exit-code https://github.com/messpy/stack-chan.git refs/pull/131/head | cut -f1)" || fatal "PR head lookup failed"
+fi
 [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] || fatal "full expected --commit required"
 [[ "$SECONDS_CAPTURE" =~ ^[0-9]{2,3}$ ]] && ((10#$SECONDS_CAPTURE>=90 && 10#$SECONDS_CAPTURE<=600)) || fatal "seconds must be 90..600"
 [ -z "$LOCAL_AP" ] || [ -z "$CONFIG" ] || fatal "choose --local-ap or --wifi-config"
@@ -103,6 +113,7 @@ STEP=verified_flash
 LOG="$RUN/$STEP.log"
 ARGS=("$MODE" --port "$PORT" --mac "$MAC" --seconds "$SECONDS_CAPTURE" --yes)
 [ -z "$CONFIG" ] || ARGS+=(--wifi-config "$CONFIG")
+[ -z "$PROVISION" ] || ARGS+=(--provision-settings)
 # Keep interactive RST instructions visible, save all diagnostics privately.
 # The child prints only step markers, paths, and errors; its raw command logs are private.
 "$PY" -u "$ROOT/firmware-rust/device/flash-cores3.py" "${ARGS[@]}" 2>&1 | tee "$LOG"

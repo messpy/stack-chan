@@ -43,11 +43,25 @@ def expected_mac(run):
         raise ValueError("historical chip identity mismatch")
     return identities[0]
 
+def auto_mac(root):
+    identities = set()
+    for manifest in Path(root).rglob("SHA256SUMS"):
+        try:
+            identities.add(expected_mac(manifest.parent))
+        except (OSError, ValueError, UnicodeError):
+            continue
+    if len(identities) != 1:
+        raise ValueError("expected exactly one verified historical chip identity")
+    return identities.pop()
+
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 2:
+        if len(sys.argv) == 3 and sys.argv[1] == "--auto":
+            print(auto_mac(sys.argv[2]))
+        elif len(sys.argv) == 2:
+            print(expected_mac(sys.argv[1]))
+        else:
             raise ValueError("one previously verified backup directory required")
-        print(expected_mac(sys.argv[1]))
     except (OSError, ValueError, UnicodeError) as e:
         print("[FATAL] STEP=HISTORICAL_IDENTITY REASON=" + str(e), file=sys.stderr)
         sys.exit(1)
