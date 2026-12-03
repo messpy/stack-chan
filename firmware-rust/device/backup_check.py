@@ -28,6 +28,9 @@ LEGACY_CORES3 = (
 
 SETTINGS_ENTRY = ("scsettings", 1, 0x40, 0xff0000, 0x2000, 0)
 
+SETTINGS_ENTRIES = tuple(("scsettings", 1, 0x40, base, 0x2000, 0)
+                         for base in range(0xff0000, 0x1000000, 0x2000))
+
 def partition_table(blob, flash_size):
     if len(blob) != 0x1000:
         raise ValueError("partition table sector length")
@@ -44,7 +47,7 @@ def partition_table(blob, flash_size):
             break
         if entry == b"\xff" * 32:
             actual = tuple((e["label"], e["type"], e["subtype"], e["offset"], e["size"], e["flags"]) for e in entries)
-            if flash_size != 16 * 1024 * 1024 or actual not in (LEGACY_CORES3, LEGACY_CORES3 + (SETTINGS_ENTRY,)):
+            if flash_size != 16 * 1024 * 1024 or actual not in (LEGACY_CORES3,) + tuple(LEGACY_CORES3 + (entry,) for entry in SETTINGS_ENTRIES):
                 raise ValueError("unknown checksum-less partition layout")
             if blob[i:] != b"\xff" * (len(blob)-i):
                 raise ValueError("unexpected data after legacy partition table")

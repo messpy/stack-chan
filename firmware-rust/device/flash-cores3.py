@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY
+from backup_check import macs, partition_table, sha256, verify, LEGACY_CORES3, SETTINGS_ENTRY, SETTINGS_ENTRIES
 from check_boot import validate as validate_boot, validate_late_capture
 
 ROOT = Path(__file__).resolve().parent
@@ -71,11 +71,12 @@ def settings_table(flash):
     sector=flash[0x8000:0x9000]
     entries=partition_table(sector,len(flash))
     rows=tuple((e["label"],e["type"],e["subtype"],e["offset"],e["size"],e["flags"]) for e in entries)
-    if rows==LEGACY_CORES3+(SETTINGS_ENTRY,):
+    if any(rows==LEGACY_CORES3+(candidate,) for candidate in SETTINGS_ENTRIES):
         return None
     require(rows==LEGACY_CORES3 and sector[160:]==b"\xff"*(4096-160), "unsupported provisioning layout")
-    name,kind,sub,base,size,flags=SETTINGS_ENTRY
-    require(flash[base:base+size]==b"\xff"*size,"settings target is not erased; refusing")
+    candidate = next((e for e in SETTINGS_ENTRIES if flash[e[3]:e[3]+e[4]] == b"\xff"*e[4]), None)
+    require(candidate is not None,"settings target is not erased; refusing (all tail candidates occupied)")
+    name,kind,sub,base,size,flags=candidate
     entry=struct.pack("<HBBII16sI",0x50aa,kind,sub,base,size,name.encode(),flags)
     result=(sector[:160]+entry).ljust(4096,b"\xff")
     partition_table(result,len(flash))
@@ -358,7 +359,7 @@ class Session:
             "backup_sha256": hashlib.sha256(before).hexdigest(),
         }, indent=2) + "\n")
         table=settings_table(before) if self.args.provision_settings else None
-        if table is not None: print("[INFO] Settings provisioning plan: append 8 KiB at 0xff0000; existing entries unchanged")
+        if table is not None: print("[INFO] Settings provisioning plan: append 8 KiB in verified erased tail; existing entries unchanged")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write; press RST to resume original")
             return
