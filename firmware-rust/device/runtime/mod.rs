@@ -13,20 +13,20 @@ use stackchan_super_core::{Error,apps::{timer::controller::Phase,alarm::Phase as
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SoundState{Unavailable,Idle,Queued,Playing,Done,Failed}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Sound{Test,Reminder(Kind,Tone)}
-struct State{jobs:Scheduler,sounds:Sounds,selected:Option<u32>,clock_parts:stackchan_super_core::system::rtc::Parts,clock_field:u8,clock_result:u8,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
-static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{jobs:Scheduler::new(),sounds:Sounds::new(),selected:None,clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
+enum Sound{Test,Reminder(Kind,Tone,[Option<crate::sound_selection::Source>;3])}
+struct State{jobs:Scheduler,sounds:Sounds,files:crate::sound_selection::Selection,selected:Option<u32>,clock_parts:stackchan_super_core::system::rtc::Parts,clock_field:u8,clock_result:u8,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
+static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{jobs:Scheduler::new(),sounds:Sounds::new(),files:crate::sound_selection::Selection::new(),selected:None,clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
 fn now()->u64{Instant::now().as_millis()}
 pub fn init(speaker:bool,touch:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=speaker;s.touch=touch;s.sound=if speaker{SoundState::Idle}else{SoundState::Unavailable};});}
 pub fn start_timer(seconds:u32)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.timer(now(),seconds)?;s.selected=Some(id);Ok(())})}
 pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}let epoch=epoch_ms().ok_or(Error::InvalidInput)?;critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.alarm(epoch,hour,minute,daily)?;s.selected=Some(id);Ok(())})}
 fn clear_pending(s:&mut State){if matches!(s.pending,Some(Sound::Reminder(..))){s.pending=None;s.sound=SoundState::Idle;}}
-pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if matches!(s.pending,Some(Sound::Reminder(Kind::Timer,_))){clear_pending(&mut s);}});}
-pub fn cancel_alarms(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Alarm);if matches!(s.pending,Some(Sound::Reminder(Kind::Alarm,_))){clear_pending(&mut s);}});}
+pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if matches!(s.pending,Some(Sound::Reminder(Kind::Timer,..))){clear_pending(&mut s);}});}
+pub fn cancel_alarms(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Alarm);s.files.retain(|_|false);if matches!(s.pending,Some(Sound::Reminder(Kind::Alarm,..))){clear_pending(&mut s);}});}
 pub fn stop_ringing(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.stop_ringing();clear_pending(&mut s);});}
 fn toggle_timer(){use crate::api::{self,Command};let cmd=if matches!(status().phase,Phase::Running|Phase::Ringing){Command::TimerStop}else{Command::TimerStart(180)};let _=api::execute(cmd);}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
-pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
+pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}s.files.remove(id);clear_pending(&mut s);Ok(())})}
 pub fn save_safe()->bool{
     let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
     local&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
@@ -148,7 +148,8 @@ pub async fn clock(){
     loop{
         let epoch=epoch_ms();
         let phase=critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();
-            if let Some(kind)=s.jobs.tick(epoch,now()){if s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{let tone=s.sounds.get(kind);s.pending=Some(Sound::Reminder(kind,tone));s.sound=SoundState::Queued;}}
+            if let Some(row)=s.jobs.tick_row(epoch,now()){if s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{let tone=s.sounds.get(row.kind);let sources=s.files.candidates(file_kind(row.kind),row.id);s.pending=Some(Sound::Reminder(row.kind,tone,sources));s.sound=SoundState::Queued;}}
+            let rows=s.jobs.rows(now());s.files.retain(|id|rows.iter().flatten().any(|r|r.id==id&&r.kind==Kind::Alarm));
             s.jobs.first(Kind::Timer,now()).map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running})});
         if phase!=previous{log::info!("[timer] state={:?}",phase);previous=phase;}
         mic::watchdog();
@@ -161,3 +162,14 @@ pub mod wall_clock;
 pub mod camera;
 
 pub mod jobs;
+
+fn file_kind(kind:Kind)->crate::sound_selection::Kind{match kind{Kind::Alarm=>crate::sound_selection::Kind::Alarm,Kind::Timer=>crate::sound_selection::Kind::Timer}}
+/// RAM-only policy; no claim that the SD playback adapter is available.
+pub fn set_default_file(kind:Kind,path:Option<crate::sound_path::SoundPath>)->Result<(),Error>{
+    if crate::storage::request::commit_requested(){return Err(Error::Busy);}
+    critical_section::with(|cs|STATE.borrow(cs).borrow_mut().files.set_default(file_kind(kind),path));Ok(())
+}
+pub fn set_alarm_file(id:u32,path:crate::sound_path::SoundPath)->Result<(),Error>{
+    if crate::storage::request::commit_requested(){return Err(Error::Busy);}
+    critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.rows(now()).iter().flatten().any(|r|r.id==id&&r.kind==Kind::Alarm){return Err(Error::InvalidInput);}s.files.set_alarm(id,path).map_err(|_|Error::Busy)})
+}
