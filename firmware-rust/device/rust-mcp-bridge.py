@@ -51,12 +51,13 @@ class UsbDevice:
         self.token=token
         self.serial=serial.Serial(port,115200,timeout=0.2,write_timeout=2,exclusive=True)
         self.ident=secrets.randbelow(2**31)
-    def call(self,path,method="GET",*,file=None,cursor=None):
+    def call(self,path,method="GET",*,file=None,cursor=None,name=None):
         import time
         self.ident=(self.ident+1)%2**32
         request={"id":self.ident,"token":self.token,"method":method,"path":path}
         if file is not None:request["file"]=file
         if cursor is not None:request["cursor"]=cursor
+        if name is not None:request["name"]=name
         payload=json.dumps(request,ensure_ascii=False,separators=(",",":")).encode("utf-8")+b"\n"
         if len(payload)>512:raise ValueError("USB request too large")
         try:
@@ -283,7 +284,7 @@ def sd_audio_list(device, start="/sd"):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer","sound-set","sound-list","sd-audio-list","settings-save","settings-status"))
+    p.add_argument("mode",choices=("check","serve","sync","alarm-add","alarm-list","alarm-delete","alarm-stop","timer","sound-set","sound-list","sd-audio-list","sd-rename","settings-save","settings-status"))
     p.add_argument("--ap-config",type=Path,default=Path.home()/".config/stackchan/rust-local-ap.json")
     p.add_argument("--usb", metavar="PORT", help="use exclusive USB RPC instead of AP")
     p.add_argument("--at", help="alarm time HH:MM JST")
@@ -291,7 +292,8 @@ def main():
     p.add_argument("--id", type=int)
     p.add_argument("--seconds", type=int)
     p.add_argument("--directory", help="start SD audio listing at this directory (default /sd)")
-    p.add_argument("--file", help="SD WAV path for a new alarm over USB")
+    p.add_argument("--file", help="SD path for alarm-add or sd-rename")
+    p.add_argument("--name", help="new filename in the same directory for sd-rename")
     sound=p.add_mutually_exclusive_group()
     sound.add_argument("--alarm", help="default alarm WAV path or builtin")
     sound.add_argument("--timer", help="default timer WAV path or builtin")
@@ -301,9 +303,13 @@ def main():
         p.error("sound-set requires exactly one of --alarm or --timer")
     if args.directory is not None and args.mode != "sd-audio-list":
         p.error("--directory is only valid with sd-audio-list")
-    if args.file is not None and args.mode!="alarm-add":
-        p.error("--file is only valid with alarm-add")
-    if not args.usb and (args.file is not None or args.mode in ("sound-set","sound-list","sd-audio-list","settings-save","settings-status")):
+    if args.file is not None and args.mode not in ("alarm-add", "sd-rename"):
+        p.error("--file is only valid with alarm-add or sd-rename")
+    if args.mode == "sd-rename" and (not args.file or not args.name):
+        p.error("sd-rename requires --file and --name")
+    if args.name is not None and args.mode != "sd-rename":
+        p.error("--name is only valid with sd-rename")
+    if not args.usb and (args.file is not None or args.mode in ("sound-set","sound-list","sd-audio-list","sd-rename","settings-save","settings-status")):
         p.error("this command requires --usb PORT")
     config=private_json(args.ap_config)
     device=UsbDevice(config.get("usb_token",config.get("web_token")),args.usb) if args.usb else Device(config["web_token"])
@@ -335,6 +341,8 @@ def main():
                 result=device.call(f"/api/sound/{kind}","POST",file=value)
             elif args.mode=="sound-list":result=device.call("/api/sound")
             elif args.mode=="sd-audio-list":result=sd_audio_list(device, args.directory or "/sd")
+            elif args.mode=="sd-rename":
+                result=device.call("/api/sd/audio/rename", "POST", file=args.file, name=args.name)
             elif args.mode=="settings-save":result=device.call("/api/settings/save","POST")
             elif args.mode=="settings-status":result=device.call("/api/settings/status")
             elif args.mode=="alarm-list":result=rows(device)

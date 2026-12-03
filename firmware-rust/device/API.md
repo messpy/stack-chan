@@ -204,3 +204,13 @@ cursor or null. For the next page send the numeric `cursor` without
 `file`. A new scan replaces the previous cursor. Pages may be empty
 and still have a continuation. Files are filtered by the WAV or MP3
 extension. The API neither plays audio nor changes SD contents.
+
+
+### Rename an SD audio entry over USB
+
+Use authenticated `POST /api/sd/audio/rename` with `file` (the exact existing
+long path) and `name` (the new ASCII filename in the same directory).
+Success returns `{"renamed":true}` after sector readback. The operation
+preserves the FAT short alias and file contents. It refuses collisions,
+referenced filenames, and changes requiring more than one directory sector.
+If write verification fails, list the directory before retrying.

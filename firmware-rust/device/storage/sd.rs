@@ -8,7 +8,7 @@ static STATE:AtomicU8=AtomicU8::new(0);
 pub fn status()->State{match STATE.load(Ordering::Relaxed){1=>State::Unavailable,2=>State::BlockReadable,3=>State::Fat32,_=>State::NotProbed}}
 pub fn publish(state: State) {
     STATE.store(state as u8, Ordering::Relaxed);
-    log::info!("[sd] state={:?} read_only=true", state);
+    log::info!("[sd] state={:?} boot_probe_read_only=true", state);
 }
 
 use stackchan_super_core::storage::fat32::{Blocks, Volume, Reader};
@@ -86,6 +86,29 @@ pub struct SharedCardBlocks<'a,T:SharedBus>{
 }
 impl<'a,T:SharedBus> SharedCardBlocks<'a,T>{
     pub fn new(card:&'a Card,bus:&'a mut T)->Self{Self{card,bus,started:embassy_time::Instant::now()}}
+}
+impl<T: SharedBus> SharedCardBlocks<'_, T> {
+    pub fn replace_directory_sector(&mut self, plan: &stackchan_super_core::storage::fat32::RenameSector)
+        -> Result<(), sdcard::Error>
+    {
+        let mut check = [0; 512];
+        self.read(plan.lba, &mut check)?;
+        if check != plan.before {
+            return Err(sdcard::Error::Io);
+        }
+        if let Err(error) = self.bus.acquire_sd() {
+            let _ = self.bus.release_sd();
+            return Err(error);
+        }
+        let write = self.card.write_block(self.bus, plan.lba, &plan.after);
+        let restore = self.bus.release_sd();
+        write.and(restore)?;
+        // A fresh adapter gives the readback its own deadline.
+        let mut reader = SharedCardBlocks::new(self.card, self.bus);
+        reader.read(plan.lba, &mut check)?;
+        if check != plan.after { return Err(sdcard::Error::Io); }
+        Ok(())
+    }
 }
 impl<T:SharedBus> Blocks for SharedCardBlocks<'_,T>{
     fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),sdcard::Error>{

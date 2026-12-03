@@ -49,6 +49,16 @@ pub fn cancel()->Result<(),StorageError>{
         m.pending=None;m.status=Status::Idle;Ok(())
     })
 }
+pub fn references_sound_name(name: &str) -> bool {
+    critical_section::with(|cs| {
+        let mailbox = MAILBOX.borrow(cs).borrow();
+        mailbox.current.iter().chain(&mailbox.pending).any(|settings| {
+            let files = &settings.files;
+            files.alarm.iter().chain(&files.timer).chain(files.reservations.iter().flatten())
+                .any(|path| path.names(name))
+        })
+    })
+}
 pub fn available()->bool{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.is_some())}
 pub fn generation()->u32{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().current.map_or(0,|s|s.generation))}
 pub fn status()->Status{critical_section::with(|cs|MAILBOX.borrow(cs).borrow().status)}

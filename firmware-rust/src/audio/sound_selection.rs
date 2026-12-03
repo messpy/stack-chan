@@ -36,6 +36,10 @@ impl Selection {
     pub fn alarm_path(&self, id: u32) -> Option<SoundPath> {
         self.entries.iter().flatten().find(|e| e.id == id).map(|e| e.path)
     }
+    pub fn references_name(&self, basename: &str) -> bool {
+        self.alarm.iter().chain(&self.timer).chain(self.entries.iter().flatten().map(|entry| &entry.path))
+            .any(|path| path.names(basename))
+    }
     pub fn candidates(&self, kind: Kind, id: u32) -> [Option<Source>; 3] {
         let specific = if kind == Kind::Alarm { self.alarm_path(id) } else { None };
         let default = self.default_path(kind).filter(|p| Some(*p) != specific);

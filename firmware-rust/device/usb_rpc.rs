@@ -20,6 +20,8 @@ struct Request<'a> {
     file: Option<&'a str>,
     #[serde(default)]
     cursor: Option<u32>,
+    #[serde(default)]
+    name: Option<&'a str>,
 }
 
 fn action(cmd: Command) -> Result<String<1536>, &'static str> {
@@ -132,6 +134,19 @@ async fn dispatch(req: &Request<'_>, display: &DisplayTy, listing: &mut Listing)
     if !web::token_matches(config::USB_TOKEN, req.token) {
         return Err("request_rejected");
     }
+    if (req.method, req.path) == ("POST", "/api/sd/audio/rename") {
+        if req.cursor.is_some() { return Err("invalid_cursor"); }
+        let source = req.file.and_then(|path| path.strip_prefix("/sd/"))
+            .filter(|path| !path.is_empty() && !path.starts_with('/')).ok_or("invalid_file")?;
+        let new_name = req.name.ok_or("invalid_file_or_name")?;
+        if source.len() > 360 { return Err("invalid_file"); }
+        listing.directory = None;
+        display.rename_sd_audio(source, new_name).await?;
+        let mut out = String::new();
+        out.push_str("{\"renamed\":true}").map_err(|_| "overflow")?;
+        return Ok(out);
+    }
+    if req.name.is_some() { return Err("invalid_file_or_name"); }
     if (req.method, req.path) == ("GET", "/api/sd/audio") {
         return listing.page(req, display).await;
     }

@@ -64,6 +64,37 @@ impl DisplayTy {
         *lcd_ready = bus.restored;
         result
     }
+    pub async fn rename_sd_audio(&self, source: &str, new_name: &str) -> Result<(), &'static str> {
+        let mut owner = self.0.lock().await;
+        if crate::storage::request::commit_requested() || !crate::runtime::save_safe() {
+            return Err("device_busy");
+        }
+        let basename = source.rsplit('/').next().ok_or("invalid_file")?;
+        if crate::runtime::references_sound_name(basename)
+            || crate::storage::request::references_sound_name(basename) {
+            return Err("sound_file_in_use");
+        }
+        let DisplayBus { lcd, sd, lcd_ready } = &mut *owner;
+        if !*lcd_ready { return Err("sd_unavailable_or_read_failed"); }
+        let (card, cs) = sd.as_mut().ok_or("sd_unavailable_or_read_failed")?;
+        let mut bus = SdPort::new(lcd, cs);
+        let result = (|| {
+            let plan = stackchan_super_core::storage::fat32::plan_audio_rename(
+                &mut SharedCardBlocks::new(card, &mut bus), source, new_name)
+                .map_err(|err| match err {
+                    SdError::AlreadyExists => "destination_exists",
+                    SdError::Unsupported => "rename_requires_existing_long_name_in_one_sector",
+                    SdError::Address => "invalid_file_or_name",
+                    SdError::Timeout => "sd_read_timeout",
+                    _ => "sd_unavailable_or_read_failed",
+                })?;
+            SharedCardBlocks::new(card, &mut bus).replace_directory_sector(&plan)
+                .map_err(|_| "rename_write_or_verify_failed_check_directory")
+        })();
+        *lcd_ready = bus.restored;
+        result
+    }
+
 }
 
 fn init_sd_card(spi: Spi<'_, Blocking>, cs: &mut Output<'static>) -> Result<Card, SdError> {
@@ -138,6 +169,14 @@ impl SdSpi for SdPort<'_> {
         let mut data = [byte];
         self.spi.transfer_in_place(&mut data).map_err(|_| SdError::Io)?;
         Ok(data[0])
+    }
+
+    fn write_bytes(&mut self, data: &[u8]) -> Result<(), SdError> {
+        self.spi.write(data).map_err(|_| SdError::Io)
+    }
+
+    fn write_wait_expired(&self) -> bool {
+        self.read_started.elapsed().as_millis() >= 250
     }
 
     fn data_wait_expired(&self) -> bool {

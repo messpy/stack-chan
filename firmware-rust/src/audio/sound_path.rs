@@ -11,6 +11,10 @@ impl SoundPath {
         bytes[..path.len()].copy_from_slice(path.as_bytes());
         Some(Self { bytes, len: path.len() as u8 })
     }
+    pub fn names(&self, basename: &str) -> bool {
+        self.as_str().rsplit('/').next().is_some_and(|name| name.eq_ignore_ascii_case(basename))
+    }
+
     pub fn as_str(&self) -> &str { core::str::from_utf8(&self.bytes[..usize::from(self.len)]).expect("validated UTF-8") }
 }
 #[cfg(test)]

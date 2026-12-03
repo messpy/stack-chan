@@ -1,5 +1,6 @@
 //! Bounded read-only FAT32 file access. The hardware adapter owns SPI and
-//! must release it between sectors; this module never writes or allocates.
+//! must release it between sectors. Rename planning prepares a sector update
+//! without writing or allocating.
 use super::sdcard::{self,Error};
 pub trait Blocks {
     fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),Error>;
@@ -100,6 +101,8 @@ pub struct Entry {
     short_len: usize,
     long: [u16; 260],
     long_len: usize,
+    name_sector: Option<(u32, usize, usize)>,
+    attributes: u8,
 }
 
 impl Entry {
@@ -149,12 +152,15 @@ pub struct Directory {
     checksum: u8,
     complete: bool,
     finished: bool,
+    lba: u32,
+    long_start: (u32, usize, usize),
 }
 
 impl Directory {
     fn new(volume: Volume, cluster: u32) -> Self {
         Self { volume, cluster, sector: 0, budget: 4096, buffer: [0; 512], index: 512,
-            long: [0xffff; 260], sequence: 0, checksum: 0, complete: false, finished: false }
+            long: [0xffff; 260], sequence: 0, checksum: 0, complete: false, finished: false,
+            lba: 0, long_start: (0, 0, 0) }
     }
 
     pub fn step(&mut self, io: &mut (impl Blocks + ?Sized)) -> Result<DirectoryStep, Error> {
@@ -169,11 +175,13 @@ impl Directory {
                 self.sector = 0;
             }
             self.budget = self.budget.checked_sub(1).ok_or(Error::Timeout)?;
-            io.read(self.volume.sector(self.cluster, self.sector)?, &mut self.buffer)?;
+            self.lba = self.volume.sector(self.cluster, self.sector)?;
+            io.read(self.lba, &mut self.buffer)?;
             self.sector += 1;
             self.index = 0;
         }
-        let e = &self.buffer[self.index..self.index + 32];
+        let offset = self.index;
+        let e = &self.buffer[offset..offset + 32];
         self.index += 32;
         if e[0] == 0 {
             self.finished = true;
@@ -190,6 +198,7 @@ impl Directory {
                 self.long.fill(0xffff);
                 self.sequence = n;
                 self.checksum = e[13];
+                self.long_start = (self.lba, offset, usize::from(n));
             }
             if n == 0 || n > 20 || n != self.sequence || e[13] != self.checksum || e[12] != 0 || le16(e,26) != 0 {
                 self.sequence = 0;
@@ -221,11 +230,88 @@ impl Directory {
             short_len += 1 + ext;
         }
         let first = (u32::from(le16(e,20)) << 16 | u32::from(le16(e,26))) & 0x0fff_ffff;
+        let (lba, start, slots) = self.long_start;
+        let name_sector = (long_len != 0 && lba == self.lba && start + slots * 32 == offset)
+            .then_some((lba, start, slots));
         Ok(DirectoryStep::Entry(Entry {
-            short, short_len, long: self.long, long_len,
+            short, short_len, long: self.long, long_len, name_sector, attributes: e[11],
             file: File { first, size: le32(e,28) }, is_dir: e[11] & 16 != 0,
         }))
     }
+}
+
+pub struct RenameSector {
+    pub lba: u32,
+    pub before: [u8; 512],
+    pub after: [u8; 512],
+}
+
+/// Plan an in-place long-name change. The existing short alias, file data,
+/// FAT chain, and all other sectors stay unchanged. Refuse unsupported
+/// layouts instead of allocating new directory slots or changing two sectors.
+pub fn plan_audio_rename(
+    io: &mut (impl Blocks + ?Sized),
+    source: &str,
+    new_name: &str,
+) -> Result<RenameSector, Error> {
+    let (parent, old_name) = source.rsplit_once('/').unwrap_or(("", source));
+    let extension = |name: &str| match name.rsplit_once('.') {
+        Some((_, ext)) if ext.eq_ignore_ascii_case("wav") => Some(0),
+        Some((_, ext)) if ext.eq_ignore_ascii_case("mp3") => Some(1),
+        _ => None,
+    };
+    if !valid_name(old_name) || !valid_name(new_name) || new_name.starts_with([' ', '.'])
+        || !new_name.bytes().all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+        || extension(old_name).is_none() || extension(old_name) != extension(new_name)
+    {
+        return Err(Error::Address);
+    }
+
+    let volume = Volume::mount(io)?;
+    let mut dir = volume.directory(io, parent)?;
+    let mut name = [0; Entry::NAME_BYTES];
+    let mut target = None;
+    loop {
+        match dir.step(io)? {
+            DirectoryStep::Pending => {}
+            DirectoryStep::End => break,
+            DirectoryStep::Entry(entry) => {
+                let collides = entry.matches(new_name) ||
+                    entry.name(&mut name).is_some_and(|existing|
+                        existing.chars().flat_map(char::to_lowercase).eq(new_name.chars().map(|c| c.to_ascii_lowercase())));
+                if collides { return Err(Error::AlreadyExists); }
+                if entry.matches(old_name) {
+                    if entry.name(&mut name) != Some(old_name) { return Err(Error::Unsupported); }
+                    if target.is_some() || entry.attributes & (0x01 | 0x10) != 0
+                        || !volume.valid(entry.file.first) || entry.file.size == 0 {
+                        return Err(Error::Unsupported);
+                    }
+                    let (lba, start, slots) = entry.name_sector.ok_or(Error::Unsupported)?;
+                    target = Some((lba, start, slots, dir.buffer));
+                }
+            }
+        }
+    }
+    let (lba, start, slots, before) = target.ok_or(Error::Address)?;
+    let needed = new_name.len().div_ceil(13);
+    if needed > slots { return Err(Error::Unsupported); }
+    let mut after = before;
+    let first = start + (slots - needed) * 32;
+    for slot in after[start..first].chunks_exact_mut(32) { slot[0] = 0xe5; }
+    for (index, slot) in after[first..start + slots * 32].chunks_exact_mut(32).enumerate() {
+        let sequence = needed - index;
+        slot[0] = sequence as u8 | if index == 0 { 0x40 } else { 0 };
+        for (i, offset) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate() {
+            let source_index = (sequence - 1) * 13 + i;
+            let code = match new_name.as_bytes().get(source_index) {
+                Some(byte) => u16::from(*byte),
+                None if source_index == new_name.len() => 0,
+                None => 0xffff,
+            };
+            slot[offset..offset + 2].copy_from_slice(&code.to_le_bytes());
+        }
+    }
+    Ok(RenameSector { lba, before, after })
 }
 
 pub struct Reader{volume:Volume,cluster:u32,sector:u32,remaining:u32,visited:u32}
@@ -296,6 +382,74 @@ impl Reader {
         assert_eq!(second.name(&mut name), Some("朝の音.wav"));
         assert_eq!(second.file.size, 600);
         assert!(matches!(directory.step(&mut image), Ok(DirectoryStep::End)));
+    }
+
+    #[test]
+    fn rename_changes_only_lfn_bytes_and_keeps_the_short_alias() {
+        let mut image = Image { bad_chain: false };
+        let plan = plan_audio_rename(&mut image, "朝の音.wav", "Morning.wav").unwrap();
+        assert_eq!(plan.lba, 832);
+        assert_eq!(plan.before[..32], plan.after[..32]);
+        assert_eq!(plan.before[64..], plan.after[64..]);
+        struct Renamed { after: [u8; 512], image: Image }
+        impl Blocks for Renamed {
+            fn read(&mut self, lba: u32, out: &mut [u8; 512]) -> Result<(), Error> {
+                if lba == 832 { *out = self.after; Ok(()) } else { self.image.read(lba, out) }
+            }
+        }
+        let mut image = Renamed { after: plan.after, image };
+        let volume = Volume::mount(&mut image).unwrap();
+        assert_eq!(volume.open(&mut image, "Morning.wav"), volume.open(&mut image, "JPNAME~1.WAV"));
+        assert!(volume.open(&mut image, "Morning.wav").is_ok());
+        assert!(volume.open(&mut image, "朝の音.wav").is_err());
+    }
+
+    #[test]
+    fn rename_to_supernisite_can_shrink_three_slots_to_two() {
+        struct LongName { image: Image, sector: [u8; 512] }
+        impl Blocks for LongName {
+            fn read(&mut self, lba: u32, out: &mut [u8; 512]) -> Result<(), Error> {
+                if lba == 832 { *out = self.sector; Ok(()) } else { self.image.read(lba, out) }
+            }
+        }
+        let old = "alarm-5a2349f93b69b06a-audio.wav";
+        let alias = b"ALARM~1 WAV";
+        let checksum = alias.iter().fold(0u8, |sum, &byte| sum.rotate_right(1).wrapping_add(byte));
+        let mut sector = [0; 512];
+        for (index, slot) in sector[..96].chunks_exact_mut(32).enumerate() {
+            let sequence = 3 - index;
+            slot[0] = sequence as u8 | if index == 0 { 0x40 } else { 0 };
+            slot[11] = 0x0f;
+            slot[13] = checksum;
+            for (i, offset) in [1,3,5,7,9,14,16,18,20,22,24,28,30].into_iter().enumerate() {
+                let index = (sequence - 1) * 13 + i;
+                let value = old.as_bytes().get(index).map_or(
+                    if index == old.len() { 0 } else { 0xffff }, |&byte| u16::from(byte));
+                slot[offset..offset+2].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        sector[96..107].copy_from_slice(alias);
+        sector[107] = 0x20;
+        sector[122] = 3;
+        sector[124..128].copy_from_slice(&600u32.to_le_bytes());
+        let mut image = LongName { image: Image { bad_chain: false }, sector };
+        let plan = plan_audio_rename(&mut image, old, "Supernisite.wav").unwrap();
+        assert_eq!(plan.after[0], 0xe5);
+        assert_eq!(plan.after[96..], plan.before[96..]);
+        image.sector = plan.after;
+        let volume = Volume::mount(&mut image).unwrap();
+        let file = volume.open(&mut image, "Supernisite.wav").unwrap();
+        assert_eq!(file, volume.open(&mut image, "ALARM~1.WAV").unwrap());
+        assert!(volume.open(&mut image, old).is_err());
+    }
+
+    #[test]
+    fn rename_refuses_collisions_and_layouts_that_need_more_slots() {
+        let mut image = Image { bad_chain: false };
+        assert!(matches!(plan_audio_rename(&mut image, "朝の音.wav", "alarm.WAV"), Err(Error::AlreadyExists)));
+        assert!(matches!(plan_audio_rename(&mut image, "朝の音.wav", "Supernisite.wav"), Err(Error::Unsupported)));
+        assert!(matches!(plan_audio_rename(&mut image, "JPNAME~1.WAV", "Morning.wav"), Err(Error::Unsupported)));
+        assert!(matches!(plan_audio_rename(&mut image, "朝の音.wav", "../Morning.wav"), Err(Error::Address)));
     }
 
     #[test]fn corrupt_chain_stops(){

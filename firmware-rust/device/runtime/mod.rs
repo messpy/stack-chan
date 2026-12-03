@@ -47,6 +47,9 @@ pub fn stop_ringing(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).bor
 fn toggle_timer(){use crate::api::{self,Command};let cmd=if matches!(status().phase,Phase::Running|Phase::Ringing){Command::TimerStop}else{Command::TimerStart(180)};let _=api::execute(cmd);}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
 pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let playing=s.playing_reminder.is_some_and(|(active,_)|active==id);if !s.jobs.cancel(id)&&!playing{return Err(Error::InvalidInput);}if playing{s.playing_reminder=None;}s.files.remove(id);if matches!(s.pending,Some(Sound::Reminder(active,..)) if active==id){clear_pending(&mut s);}Ok(())})}
+pub fn references_sound_name(name: &str) -> bool {
+    critical_section::with(|cs| STATE.borrow(cs).borrow().files.references_name(name))
+}
 pub fn save_safe()->bool{
     let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
     local&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
