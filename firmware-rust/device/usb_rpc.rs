@@ -65,15 +65,27 @@ fn dispatch(req: &Request<'_>) -> Result<String<1536>, &'static str> {
 }
 
 fn process(line:&[u8]){
+    log::info!("[usb-rpc] phase=parse");
     match serde_json_core::from_slice::<Request<'_>>(line){
         Ok((req,used)) if line[used..].iter().all(|b|b.is_ascii_whitespace())=>{
+            log::info!("[usb-rpc] phase=dispatch id={}",req.id);
             match dispatch(&req){
-                Ok(body)=>esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}",req.id,body),
-                Err(e)=>esp_println::println!("\n@SC {{\"id\":{},\"ok\":false,\"error\":\"{}\"}}",req.id,e),
+                Ok(body)=>{
+                    log::info!("[usb-rpc] phase=reply id={} ok=true body_bytes={}",req.id,body.len());
+                    esp_println::println!("\n@SC {{\"id\":{},\"ok\":true,\"result\":{}}}",req.id,body);
+                },
+                Err(e)=>{
+                    log::warn!("[usb-rpc] phase=reply id={} error={}",req.id,e);
+                    esp_println::println!("\n@SC {{\"id\":{},\"ok\":false,\"error\":\"{}\"}}",req.id,e);
+                },
             }
         },
-        _=>esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"invalid_json\"}}"),
+        _=>{
+            log::warn!("[usb-rpc] phase=reply error=invalid_json");
+            esp_println::println!("\n@SC {{\"id\":null,\"ok\":false,\"error\":\"invalid_json\"}}");
+        },
     }
+    log::info!("[usb-rpc] phase=printer_returned");
 }
 
 #[embassy_executor::task]
