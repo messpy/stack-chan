@@ -117,17 +117,22 @@ class SDFilesTests(unittest.TestCase):
         ])
 
     def test_rename_uses_explicit_usb_post(self):
-        device = mock.Mock()
-        device.call.return_value = {"renamed": True}
+        send = mock.Mock(return_value={"renamed": True})
+        serial = mock.Mock()
+        class FakeUsb:
+            def __init__(self, token, port):
+                self.call = send
+                self.serial = serial
+
         argv = ["sc", "sd-rename", "--file", "/sd/music/朝.wav", "--name",
                 "Supernisite.wav", "--usb", "fake"]
-        with mock.patch.object(bridge, "UsbDevice", return_value=device), mock.patch.object(
+        with mock.patch.object(bridge, "UsbDevice", FakeUsb), mock.patch.object(
             bridge, "private_json", return_value={"usb_token": "0" * 32}
         ), mock.patch.object(sys, "argv", argv), mock.patch("builtins.print"):
             bridge.main()
-        device.call.assert_called_once_with("/api/sd/audio/rename", "POST",
-                                            file="/sd/music/朝.wav", name="Supernisite.wav")
-        device.serial.close.assert_called_once()
+        send.assert_called_once_with("/api/sd/audio/rename", "POST",
+                                     file="/sd/music/朝.wav", name="Supernisite.wav")
+        serial.close.assert_called_once()
 
     def test_repeated_cursor_is_rejected(self):
         device = mock.Mock()
