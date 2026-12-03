@@ -159,5 +159,34 @@ class UpdateBackupTests(unittest.TestCase):
         self.assertFalse((session.run / "app-backup.json").exists())
 
 
+    def test_restore_verified_app(self):
+        before = fixture()
+        session = self.session(before)
+        session.update_backup(5000)
+        session.flash = Mock(return_value=before)
+        session.boot = Mock()
+        session.restore_app(session.run)
+        session.flash.assert_called_once_with(session.run / "restore-app.bin", 0x10000)
+        session.boot.assert_called_once()
+
+    def test_restore_corrupt_backup_refused(self):
+        session = self.session(fixture())
+        session.update_backup(5000)
+        (session.run / "app-before.bin").write_bytes(b"\x00" * 8192)
+        session.flash = Mock()
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            session.restore_app(session.run)
+        session.flash.assert_not_called()
+
+    def test_restore_changed_partition_refused(self):
+        session = self.session(fixture())
+        session.update_backup(5000)
+        session.backup.return_value = fixture(app_size=0x300000)
+        session.flash = Mock()
+        with self.assertRaisesRegex(ValueError, "partition table changed"):
+            session.restore_app(session.run)
+        session.flash.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
