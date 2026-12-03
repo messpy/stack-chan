@@ -57,24 +57,40 @@ class UsbDevice:
         payload=json.dumps({"id":self.ident,"token":self.token,"method":method,"path":path},separators=(",",":")).encode()+b"\n"
         if len(payload)>512:raise ValueError("USB request too large")
         try:
-            self.serial.write(payload)
+            if self.serial.write(payload)!=len(payload):raise RuntimeError("USB short write; inspect state before retrying")
+            self.serial.flush()
             deadline=time.monotonic()+8
             pending=bytearray()
+            received=frames=invalid=unmatched=0
+            overflow=False
             while time.monotonic()<deadline:
                 chunk=self.serial.read(128)
+                received+=len(chunk)
                 for b in chunk:
                     if b==10:
                         line=bytes(pending);pending.clear()
-                        if not line.startswith(b"@SC "):continue
-                        try:value=json.loads(line[4:])
-                        except ValueError:continue
-                        if not isinstance(value,dict) or value.get("id")!=self.ident:continue
+                        if overflow:
+                            overflow=False
+                            continue
+                        # Accept a printer prefix (e.g. CR or log text), but still require matching ID.
+                        marker=line.find(b"@SC ")
+                        if marker<0:continue
+                        frames+=1
+                        try:value=json.loads(line[marker+4:])
+                        except ValueError:
+                            invalid+=1
+                            continue
+                        if not isinstance(value,dict) or value.get("id")!=self.ident:
+                            unmatched+=1
+                            continue
                         if value.get("ok") is not True:raise RuntimeError("USB command rejected")
                         result=value.get("result")
                         if not isinstance(result,dict):raise RuntimeError("invalid USB response")
                         return result
-                    elif len(pending)<4096:pending.append(b)
-            raise RuntimeError("USB response timeout; inspect state before retrying")
+                    elif not overflow:
+                        if len(pending)<4096:pending.append(b)
+                        else:overflow=True
+            raise RuntimeError(f"USB response timeout; rx_bytes={received} rpc_frames={frames} invalid_json={invalid} unmatched_id={unmatched}; inspect state before retrying")
         except OSError as e:
             raise RuntimeError("USB transport failed; inspect state before retrying") from e
 
