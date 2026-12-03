@@ -1,10 +1,9 @@
 // Appended to the pinned CoreS3 BSP by prepare.py.
-pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>) {
+pub fn initialize() -> (&'static DisplayTy, esp_hal::peripherals::WIFI<'static>, Rng, Option<TouchTy>, Option<SpeakerTy>, Option<(HeadParts, esp_hal::peripherals::CPU_CTRL<'static>, esp_hal::interrupt::software::SoftwareInterrupt<'static,1>)>, Option<crate::runtime::ir::Parts>, Option<esp_hal::i2s::master::I2sRx<'static,Async>>, esp_hal::peripherals::FLASH<'static>, BoardTelemetry, Option<crate::runtime::camera::Parts>, esp_hal::peripherals::USB_DEVICE<'static>) {
     let mut peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    // AP/mic link exceeded the internal DRAM stack boundary by ~22 KiB.
-    // Leave 32 KiB more room for static tasks/DMA. Runtime heap headroom
-    // must be measured on CoreS3 before adding large playback buffers.
-    esp_alloc::heap_allocator!(size: 144 * 1024);
+    // Heap and Core 0 stack share internal DRAM. Keep room for board
+    // initialization and the executor; build-cores3.sh checks the ELF.
+    esp_alloc::heap_allocator!(size: 120 * 1024);
     esp_println::logger::init_logger(log::LevelFilter::Info);
     info!("[startup] component=boot state=begin profile=local");
     let mut delay = Delay::new();
@@ -14,27 +13,25 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
     let bus = init_i2c_bus(peripherals.I2C0, peripherals.GPIO12, peripherals.GPIO11);
     let aw = init_power(bus);
     info!("[startup] component=power state=done");
-    // Probe the SD slot before constructing the exclusive LCD SPI/DMA owner.
-    // Keep SD CS high for the remainder of the boot. GPIO35 is SD MISO and LCD DC;
-    // both CS lines must be high before changing its direction.
-    static SD_SELECT:StaticCell<Output<'static>>=StaticCell::new();
-    let sd_cs=SD_SELECT.init(Output::new(peripherals.GPIO4,Level::High,OutputConfig::default()));
-    {
-        let _lcd_cs=Output::new(peripherals.GPIO3.reborrow(),Level::High,OutputConfig::default());
-        match Spi::new(peripherals.SPI2.reborrow(),SpiConfig::default()
-            .with_frequency(Rate::from_hz(400_000)).with_mode(SpiMode::_0)){
-            Ok(spi)=>{
-                let spi=spi.with_sck(peripherals.GPIO36.reborrow())
-                    .with_mosi(peripherals.GPIO37.reborrow()).with_miso(peripherals.GPIO35.reborrow());
-                crate::storage::sd::probe(spi,&mut *sd_cs,Delay::new());
-            },
-            Err(_)=>warn!("[sd] state=unavailable reason=spi_init"),
-        }
-    }
+    // Enter SD SPI mode before driving the shared GPIO35 as LCD DC.
+    let mut sd_cs = Output::new(peripherals.GPIO4, Level::High, OutputConfig::default());
+    let card = {
+        let _lcd_cs = Output::new(peripherals.GPIO3.reborrow(), Level::High, OutputConfig::default());
+        Spi::new(peripherals.SPI2.reborrow(),
+            SpiConfig::default().with_frequency(Rate::from_hz(400_000)).with_mode(SpiMode::_0))
+            .ok()
+            .and_then(|spi| {
+                let spi = spi.with_sck(peripherals.GPIO36.reborrow())
+                    .with_mosi(peripherals.GPIO37.reborrow())
+                    .with_miso(peripherals.GPIO35.reborrow());
+                init_sd_card(spi, &mut sd_cs).ok()
+            })
+    };
     sd_cs.set_high();
     // No flash access. Servo power only in an explicitly opted-in build.
     let display = init_display(peripherals.SPI2, peripherals.DMA_CH1, peripherals.GPIO36,
         peripherals.GPIO37, peripherals.GPIO3, peripherals.GPIO35, aw, &mut delay);
+    display.attach_sd(card, sd_cs);
     let touch = init_touch(bus);
     // BCLK and WS are shared; never connect two independently clocked I2S masters.
     let (speaker,mic)=if crate::network::config::MIC_ENABLED {
@@ -86,7 +83,7 @@ pub fn initialize() -> (&'static mut DisplayTy, esp_hal::peripherals::WIFI<'stat
             Err(_)=>{warn!("[camera] state=unavailable reason=controller");None}
         }
     }else{None};
-    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera)
+    (display, peripherals.WIFI, Rng::new(), touch, speaker, head, ir, mic, peripherals.FLASH, telemetry,camera,peripherals.USB_DEVICE)
 }
 
 impl ScsHead {

@@ -3,7 +3,18 @@ use super::{crc32, FlashIo, StorageError, WifiProfile};
 use crate::network::profiles::{Profiles, MAX_PROFILES};
 
 pub const LEGACY_LEN:usize=500;
-pub const LEN: usize = 640;
+const PATH_START: usize = 640;
+const PATH_SLOT: usize = 97;
+const CRC_AT: usize = PATH_START + (2 + CAPACITY) * PATH_SLOT + 2;
+pub const LEN: usize = CRC_AT + 4;
+use crate::audio::sound_path::SoundPath;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundFiles {
+    pub alarm: Option<SoundPath>,
+    pub timer: Option<SoundPath>,
+    pub reservations: [Option<SoundPath>; CAPACITY],
+}
 use crate::apps::reminder::{Sounds,Tone,SavedAlarm,CAPACITY};
 // Bounded value snapshot; all fields are Copy. No heap or hardware ownership.
 #[derive(Clone, Copy)]
@@ -13,20 +24,21 @@ pub struct Settings {
     pub brightness: u8,
     pub generation: u32,
     pub sounds:Sounds,
+    pub files: SoundFiles,
     pub alarms:[Option<SavedAlarm>;CAPACITY],
     pub wifi_configured:bool,
     pub appearance:crate::power::idle::Appearance,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), alarms:[None;CAPACITY],wifi_configured:false,appearance:crate::power::idle::Appearance::defaults() }
+        Self { profiles: Profiles::new(), volume: 50, brightness: 60, generation: 0, sounds:Sounds::new(), files:SoundFiles::default(), alarms:[None;CAPACITY],wifi_configured:false,appearance:crate::power::idle::Appearance::defaults() }
     }
 }
 impl Settings {
     pub fn encode(&self) -> Result<[u8; LEN], StorageError> {
         if self.volume > 100 || self.brightness > 100 || !self.appearance.valid() { return Err(StorageError::Invalid); }
         let mut b = [0; LEN];
-        b[..4].copy_from_slice(b"SCS5");
+        b[..4].copy_from_slice(b"SCS6");
         b[4..8].copy_from_slice(&self.generation.to_le_bytes());
         b[8] = self.volume;
         b[9] = self.brightness;
@@ -48,18 +60,34 @@ impl Settings {
         b[608..612].copy_from_slice(&self.appearance.drowsy_seconds.to_le_bytes());
         b[612..616].copy_from_slice(&self.appearance.sleep_seconds.to_le_bytes());
         b[616]=u8::from(self.appearance.status_bar);
-        let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
+        if self.files.reservations.iter().zip(&self.alarms)
+            .any(|(path, alarm)| path.is_some() && alarm.is_none()) {
+            return Err(StorageError::Invalid);
+        }
+        for (slot, path) in b[PATH_START..CRC_AT].chunks_exact_mut(PATH_SLOT)
+            .zip([self.files.alarm, self.files.timer].into_iter().chain(self.files.reservations))
+        {
+            if let Some(path) = path {
+                let bytes = path.as_str().as_bytes();
+                slot[0] = bytes.len() as u8;
+                slot[1..1 + bytes.len()].copy_from_slice(bytes);
+            }
+        }
+        let crc = crc32(&b[..CRC_AT]);
+        b[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
         Ok(b)
     }
     pub fn decode(b: &[u8; LEN]) -> Result<Self, StorageError> {
         let legacy=&b[..4]==b"SCS2";
-        let valid=if legacy{crc32(&b[..496])==u32::from_le_bytes(b[496..500].try_into().map_err(|_|StorageError::Invalid)?)}
+        let current = &b[..4] == b"SCS6";
+        let valid=if current { crc32(&b[..CRC_AT]) == u32::from_le_bytes(b[CRC_AT..].try_into().map_err(|_|StorageError::Invalid)?) }
+            else if legacy{crc32(&b[..496])==u32::from_le_bytes(b[496..500].try_into().map_err(|_|StorageError::Invalid)?)}
             else if &b[..4]==b"SCS3"{crc32(&b[..508])==u32::from_le_bytes(b[508..512].try_into().map_err(|_|StorageError::Invalid)?)}
             else{matches!(&b[..4],b"SCS4"|b"SCS5")&&crc32(&b[..636])==u32::from_le_bytes(b[636..640].try_into().map_err(|_|StorageError::Invalid)?)};
         if !valid||b[8]>100||b[9]>100||usize::from(b[10])>MAX_PROFILES{return Err(StorageError::Invalid);}
         let mut s = Self { volume:b[8], brightness:b[9], generation:u32::from_le_bytes(b[4..8].try_into().map_err(|_|StorageError::Invalid)?), ..Self::default() };
         if !legacy{s.sounds=Sounds{timer:Tone::from_u8(b[496]).ok_or(StorageError::Invalid)?,alarm:Tone::from_u8(b[497]).ok_or(StorageError::Invalid)?};}
-        if matches!(&b[..4],b"SCS4"|b"SCS5"){
+        if current || matches!(&b[..4],b"SCS4"|b"SCS5"){
             if b[498]>1{return Err(StorageError::Invalid);}s.wifi_configured=b[498]==1;
             for i in 0..CAPACITY{let o=512+i*12;match b[o]{
                 0=>{if b[o+1..o+12].iter().any(|&v|v!=0){return Err(StorageError::Invalid);}},
@@ -67,9 +95,26 @@ impl Settings {
                 _=>return Err(StorageError::Invalid),
             }}
         }else{s.wifi_configured=b[10]>0;}
-        if &b[..4]==b"SCS5"{
+        if current || &b[..4]==b"SCS5"{
             let a=crate::power::idle::Appearance{drowsy_seconds:u32::from_le_bytes(b[608..612].try_into().map_err(|_|StorageError::Invalid)?),sleep_seconds:u32::from_le_bytes(b[612..616].try_into().map_err(|_|StorageError::Invalid)?),status_bar:b[616]==1};
             if b[616]>1||!a.valid(){return Err(StorageError::Invalid);}s.appearance=a;
+        }
+        if current {
+            let mut slots = b[PATH_START..CRC_AT].chunks_exact(PATH_SLOT);
+            let mut path = || -> Result<Option<SoundPath>, StorageError> {
+                let slot = slots.next().ok_or(StorageError::Invalid)?;
+                let length = usize::from(slot[0]);
+                if length == 0 { return Ok(None); }
+                let bytes = slot.get(1..1 + length).ok_or(StorageError::Invalid)?;
+                let value = core::str::from_utf8(bytes).map_err(|_| StorageError::Invalid)?;
+                SoundPath::parse(value).map(Some).ok_or(StorageError::Invalid)
+            };
+            s.files.alarm = path()?;
+            s.files.timer = path()?;
+            for (file, alarm) in s.files.reservations.iter_mut().zip(&s.alarms) {
+                *file = path()?;
+                if file.is_some() && alarm.is_none() { return Err(StorageError::Invalid); }
+            }
         }
         for i in 0..usize::from(b[10]) {
             let o=11+i*97;
@@ -96,10 +141,30 @@ impl<F:FlashIo> Store<F> {
         }
         Ok(Self{flash,base,sector})
     }
+    fn erased_range(&mut self, mut offset: u32, end: u32) -> Result<bool, StorageError> {
+        let mut block = [0; 128];
+        while offset < end {
+            let count = (end - offset).min(block.len() as u32) as usize;
+            self.flash.read(offset, &mut block[..count])?;
+            if block[..count].iter().any(|&byte| byte != 0xff) {
+                return Ok(false);
+            }
+            offset += count as u32;
+        }
+        Ok(true)
+    }
+
     fn read(&mut self,slot:u32)->Result<Slot,StorageError>{
         let mut b=[0;LEN];
-        self.flash.read(self.base+slot*self.sector,&mut b)?;
-        if b.iter().all(|&byte|byte==0xff){return Ok(Slot::Empty);}
+        let offset = self.base + slot * self.sector;
+        self.flash.read(offset, &mut b)?;
+        if b.iter().all(|&byte| byte == 0xff) {
+            return if self.erased_range(offset + LEN as u32, offset + self.sector)? {
+                Ok(Slot::Empty)
+            } else {
+                Ok(Slot::Invalid)
+            };
+        }
         Ok(match Settings::decode(&b){
             Ok(s)=>Slot::Valid(s),
             Err(_)=>Slot::Invalid,
@@ -129,6 +194,16 @@ impl<F:FlashIo> Store<F> {
         };
         let b=s.encode()?;
         let o=self.base+slot*self.sector;
+        // A valid journal in the other slot does not authorize erasing
+        // unrelated bytes in the destination sector.
+        let mut magic = [0; 4];
+        self.flash.read(o, &mut magic)?;
+        if (magic == [0xff; 4] && !self.erased_range(o, o + self.sector)?)
+            || (magic != [0xff; 4] && (!matches!(&magic, b"SCS2" | b"SCS3" | b"SCS4" | b"SCS5" | b"SCS6")
+                || !self.erased_range(o + LEN as u32, o + self.sector)?))
+        {
+            return Err(StorageError::Invalid);
+        }
         self.flash.erase(o,o+self.sector)?;
         self.flash.program(o,&b)?;
         let mut check=[0;LEN];
@@ -141,16 +216,16 @@ impl<F:FlashIo> Store<F> {
 mod tests {
     use super::*;
     struct MockFlash {
-        bytes:[u8;2048],
+        bytes:[u8;4096],
         erases:u32,
         fail_after:Option<usize>,
     }
     impl MockFlash {
-        fn new()->Self{Self{bytes:[0xff;2048],erases:0,fail_after:None}}
+        fn new()->Self{Self{bytes:[0xff;4096],erases:0,fail_after:None}}
     }
     impl FlashIo for MockFlash {
-        fn capacity(&self)->u32{2048}
-        fn erase_size(&self)->u32{1024}
+        fn capacity(&self)->u32{4096}
+        fn erase_size(&self)->u32{2048}
         fn write_size(&self)->u32{4}
         fn read(&mut self,o:u32,b:&mut[u8])->Result<(),StorageError>{
             b.copy_from_slice(&self.bytes[o as usize..o as usize+b.len()]);Ok(())
@@ -168,7 +243,7 @@ mod tests {
         }
     }
     #[test] fn interrupted_update_preserves_previous_record(){
-        let mut s=Store::new(MockFlash::new(),0,2048).unwrap();
+        let mut s=Store::new(MockFlash::new(),0,4096).unwrap();
         assert!(s.load().unwrap().is_none());
         let mut v=Settings::default();
         s.save(v).unwrap();
@@ -186,11 +261,45 @@ mod tests {
     #[test] fn no_valid_record_blocks_erase(){
         let mut flash=MockFlash::new();
         flash.bytes[0]=0;
-        let mut s=Store::new(flash,0,2048).unwrap();
+        let mut s=Store::new(flash,0,4096).unwrap();
         assert!(matches!(s.load(),Err(StorageError::Invalid)));
         assert_eq!(s.save(Settings::default()),Err(StorageError::Invalid));
         assert_eq!(s.flash.erases,0);
     }
+    #[test]
+    fn blank_prefix_and_foreign_suffix_cannot_be_initialized() {
+        let mut flash = MockFlash::new();
+        flash.bytes[2047] = 0;
+        let mut store = Store::new(flash, 0, 4096).unwrap();
+        assert!(matches!(store.load(), Err(StorageError::Invalid)));
+        assert_eq!(store.save(Settings::default()), Err(StorageError::Invalid));
+        assert_eq!(store.flash.erases, 0);
+    }
+
+    #[test]
+    fn legacy_record_migrates_only_on_explicit_save_and_preserves_original() {
+        let mut flash = MockFlash::new();
+        let mut encoded = Settings::default().encode().unwrap();
+        encoded[..4].copy_from_slice(b"SCS5");
+        encoded[8] = 71;
+        let crc = crc32(&encoded[..636]);
+        encoded[636..640].copy_from_slice(&crc.to_le_bytes());
+        flash.bytes[..640].copy_from_slice(&encoded[..640]);
+        let original: [u8; 2048] = flash.bytes[..2048].try_into().unwrap();
+        let mut store = Store::new(flash, 0, 4096).unwrap();
+        let (_, mut settings) = store.load().unwrap().unwrap();
+        assert_eq!(settings.volume, 71);
+        assert_eq!(store.flash.erases, 0);
+        store.flash.bytes[4095] = 0;
+        settings.volume = 60;
+        assert_eq!(store.save(settings), Err(StorageError::Invalid));
+        assert_eq!(store.flash.erases, 0);
+        store.flash.bytes[4095] = 0xff;
+        store.save(settings).unwrap();
+        assert_eq!(store.flash.bytes[..2048], original);
+        assert_eq!(store.load().unwrap().unwrap().1.volume, 60);
+    }
+
     #[test] fn settings_snapshot_is_independent(){
         let mut original=Settings::default();
         crate::network::profiles::apply_web_change(&mut original.profiles,"lab\npassword123",false).unwrap();
@@ -212,12 +321,18 @@ mod tests {
         let mut s=Settings::default();s.wifi_configured=true;
         let mut scheduler=crate::apps::reminder::Scheduler::new();
         scheduler.alarm(1_800_000_000_000,7,0,true).unwrap();s.alarms=scheduler.saved_alarms();
+        s.files.alarm = SoundPath::parse("/sd/朝.wav");
+        s.files.timer = SoundPath::parse("/sd/timer.wav");
+        s.files.reservations[0] = SoundPath::parse("/sd/個別.wav");
         let d=Settings::decode(&s.encode().unwrap()).unwrap();assert_eq!(d.alarms,s.alarms);assert!(d.wifi_configured);
+        assert_eq!(d.files, s.files);
+        s.alarms[0] = None;
+        assert!(matches!(s.encode(), Err(StorageError::Invalid)));
     }
     #[test] fn appearance_roundtrip_and_scs4_defaults(){
         let mut s=Settings::default();s.appearance=crate::power::idle::Appearance{drowsy_seconds:30,sleep_seconds:90,status_bar:false};
         let mut b=s.encode().unwrap();assert_eq!(Settings::decode(&b).unwrap().appearance,s.appearance);
-        b[..4].copy_from_slice(b"SCS4");b[608..636].fill(0);let crc=crc32(&b[..636]);b[636..].copy_from_slice(&crc.to_le_bytes());
+        b[..4].copy_from_slice(b"SCS4");b[608..636].fill(0);let crc=crc32(&b[..636]);b[636..640].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(Settings::decode(&b).unwrap().appearance,crate::power::idle::Appearance::defaults());
     }
     #[test] fn empty_and_full(){

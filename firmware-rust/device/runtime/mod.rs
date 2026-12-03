@@ -1,5 +1,6 @@
 //! Local application state and hardware adapters.
 pub mod sound;
+pub mod upload;
 mod touch;
 pub mod head;
 pub mod ir;
@@ -13,30 +14,79 @@ use stackchan_super_core::{Error,apps::{timer::controller::Phase,alarm::Phase as
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum SoundState{Unavailable,Idle,Queued,Playing,Done,Failed}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Sound{Test,Reminder(Kind,Tone)}
-struct State{jobs:Scheduler,sounds:Sounds,selected:Option<u32>,clock_parts:stackchan_super_core::system::rtc::Parts,clock_field:u8,clock_result:u8,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,sound:SoundState}
-static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{jobs:Scheduler::new(),sounds:Sounds::new(),selected:None,clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,sound:SoundState::Unavailable}));
+enum Sound{Test,Reminder(u32,Kind,Tone,[Option<crate::sound_selection::Source>;3])}
+struct State{jobs:Scheduler,sounds:Sounds,files:crate::sound_selection::Selection,selected:Option<u32>,clock_parts:stackchan_super_core::system::rtc::Parts,clock_field:u8,clock_result:u8,draft:stackchan_super_core::ui::local_apps::Draft,speaker:bool,touch:bool,volume:u8,pending:Option<Sound>,playing_reminder:Option<(u32,Kind)>,sound:SoundState}
+static STATE:Mutex<RefCell<State>>=Mutex::new(RefCell::new(State{jobs:Scheduler::new(),sounds:Sounds::new(),files:crate::sound_selection::Selection::new(),selected:None,clock_parts:stackchan_super_core::system::rtc::Parts::initial(),clock_field:0,clock_result:0,draft:stackchan_super_core::ui::local_apps::Draft::new(),speaker:false,touch:false,volume:30,pending:None,playing_reminder:None,sound:SoundState::Unavailable}));
 fn now()->u64{Instant::now().as_millis()}
 pub fn init(speaker:bool,touch:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.speaker=speaker;s.touch=touch;s.sound=if speaker{SoundState::Idle}else{SoundState::Unavailable};});}
 pub fn start_timer(seconds:u32)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.timer(now(),seconds)?;s.selected=Some(id);Ok(())})}
-pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{if crate::storage::request::commit_requested(){return Err(Error::Busy);}let epoch=epoch_ms().ok_or(Error::InvalidInput)?;critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let id=s.jobs.alarm(epoch,hour,minute,daily)?;s.selected=Some(id);Ok(())})}
+pub fn start_alarm(hour:u8,minute:u8,daily:bool)->Result<(),Error>{
+    start_alarm_with_file(hour, minute, daily, None).map(|_| ())
+}
+pub fn start_alarm_with_file(hour: u8, minute: u8, daily: bool,
+    path: Option<crate::sound_path::SoundPath>) -> Result<u32, Error>
+{
+    if crate::storage::request::commit_requested() { return Err(Error::Busy); }
+    let epoch = epoch_ms().ok_or(Error::InvalidInput)?;
+    critical_section::with(|cs| {
+        let mut s = STATE.borrow(cs).borrow_mut();
+        let id = s.jobs.alarm(epoch, hour, minute, daily)?;
+        if let Some(path) = path {
+            if s.files.set_alarm(id, path).is_err() {
+                s.jobs.cancel(id);
+                return Err(Error::Busy);
+            }
+        }
+        s.selected = Some(id);
+        Ok(id)
+    })
+}
 fn clear_pending(s:&mut State){if matches!(s.pending,Some(Sound::Reminder(..))){s.pending=None;s.sound=SoundState::Idle;}}
-pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if matches!(s.pending,Some(Sound::Reminder(Kind::Timer,_))){clear_pending(&mut s);}});}
-pub fn cancel_alarms(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Alarm);if matches!(s.pending,Some(Sound::Reminder(Kind::Alarm,_))){clear_pending(&mut s);}});}
-pub fn stop_ringing(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.stop_ringing();clear_pending(&mut s);});}
+pub fn stop_timer(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Timer);if s.playing_reminder.is_some_and(|(_,k)|k==Kind::Timer){s.playing_reminder=None;}if matches!(s.pending,Some(Sound::Reminder(_,Kind::Timer,..))){clear_pending(&mut s);}});}
+pub fn cancel_alarms(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.cancel_kind(Kind::Alarm);if s.playing_reminder.is_some_and(|(_,k)|k==Kind::Alarm){s.playing_reminder=None;}s.files.retain(|_|false);if matches!(s.pending,Some(Sound::Reminder(_,Kind::Alarm,..))){clear_pending(&mut s);}});}
+pub fn stop_ringing(){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.jobs.stop_ringing();s.playing_reminder=None;clear_pending(&mut s);});}
 fn toggle_timer(){use crate::api::{self,Command};let cmd=if matches!(status().phase,Phase::Running|Phase::Ringing){Command::TimerStop}else{Command::TimerStart(180)};let _=api::execute(cmd);}
 pub fn reminder_rows()->[Option<Row>;CAPACITY]{critical_section::with(|cs|STATE.borrow(cs).borrow().jobs.rows(now()))}
-pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();if !s.jobs.cancel(id){return Err(Error::InvalidInput);}clear_pending(&mut s);Ok(())})}
+pub fn cancel_reminder(id:u32)->Result<(),Error>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let playing=s.playing_reminder.is_some_and(|(active,_)|active==id);if !s.jobs.cancel(id)&&!playing{return Err(Error::InvalidInput);}if playing{s.playing_reminder=None;}s.files.remove(id);if matches!(s.pending,Some(Sound::Reminder(active,..)) if active==id){clear_pending(&mut s);}Ok(())})}
+pub fn references_sound_name(name: &str) -> bool {
+    critical_section::with(|cs| STATE.borrow(cs).borrow().files.references_name(name))
+}
 pub fn save_safe()->bool{
     let local=critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.jobs.first(Kind::Timer,now()).is_none()&&!s.jobs.ringing()&&s.pending.is_none()&&s.sound!=SoundState::Playing});
-    local&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
+    local&&!upload::active()&&!jobs::busy()&&!camera::busy()&&!matches!(sound::clip_status().0,sound::ClipState::Queued|sound::ClipState::Playing|sound::ClipState::Uploading)
     &&!matches!(head::status().0,head::State::Queued|head::State::Commanded)
     &&!matches!(ir::status().0,ir::State::Learning|ir::State::Sending)
     &&!matches!(mic::status().0,mic::State::Queued|mic::State::Recording)
 }
 pub fn restore_volume(v:u8){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().volume=v.min(100));}
-pub fn settings_snapshot()->(u8,Sounds,[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();(s.volume,s.sounds,s.jobs.saved_alarms())})}
-pub fn restore_alarms(alarms:[Option<stackchan_super_core::apps::reminder::SavedAlarm>;CAPACITY]){let epoch=epoch_ms();critical_section::with(|cs|STATE.borrow(cs).borrow_mut().jobs.restore_alarms(alarms,epoch));}
+pub fn snapshot_reminders(settings: &mut stackchan_super_core::storage::multi::Settings) {
+    critical_section::with(|cs| {
+        let state = STATE.borrow(cs).borrow();
+        settings.volume = state.volume;
+        settings.sounds = state.sounds;
+        settings.files.alarm = state.files.default_path(file_kind(Kind::Alarm));
+        settings.files.timer = state.files.default_path(file_kind(Kind::Timer));
+        for (i, row) in state.jobs.saved_alarm_rows().into_iter().enumerate() {
+            settings.alarms[i] = row.map(|(_, alarm)| alarm);
+            settings.files.reservations[i] = row.and_then(|(id, _)| state.files.alarm_path(id));
+        }
+    });
+}
+pub fn restore_alarms(settings: &stackchan_super_core::storage::multi::Settings) {
+    let epoch = epoch_ms();
+    critical_section::with(|cs| {
+        let mut state = STATE.borrow(cs).borrow_mut();
+        state.files.set_default(file_kind(Kind::Alarm), settings.files.alarm);
+        state.files.set_default(file_kind(Kind::Timer), settings.files.timer);
+        for (id, path) in state.jobs.restore_alarms(settings.alarms, epoch)
+            .into_iter().zip(settings.files.reservations)
+        {
+            if let (Some(id), Some(path)) = (id, path) {
+                let _ = state.files.set_alarm(id, path);
+            }
+        }
+    });
+}
 pub fn restore_sounds(sounds:Sounds){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds=sounds);}
 pub fn reminder_sounds()->Sounds{critical_section::with(|cs|STATE.borrow(cs).borrow().sounds)}
 pub fn set_reminder_sound(kind:Option<Kind>,tone:Tone){critical_section::with(|cs|STATE.borrow(cs).borrow_mut().sounds.select(kind,tone));}
@@ -55,8 +105,8 @@ pub fn request_sound()->Result<(),Error>{if crate::storage::request::commit_requ
     if s.pending.is_some()||s.sound==SoundState::Playing||s.jobs.ringing(){return Err(Error::Busy)}
     s.pending=Some(Sound::Test);s.sound=SoundState::Queued;Ok(())
 })}
-fn take_sound()->Option<(Sound,u8)>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let request=s.pending.take()?;s.sound=SoundState::Playing;Some((request,s.volume))})}
-fn sound_done(ok:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.sound=if ok{SoundState::Done}else{SoundState::Failed};});}
+fn take_sound()->Option<(Sound,u8)>{critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();let request=s.pending.take()?;if let Sound::Reminder(id,kind,..)=request{s.playing_reminder=Some((id,kind));}s.sound=SoundState::Playing;Some((request,s.volume))})}
+fn sound_done(ok:bool){critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.playing_reminder=None;s.sound=if ok{SoundState::Done}else{SoundState::Failed};});}
 fn epoch_ms()->Option<i64>{
     let (epoch,_)=wall_clock::now()?;
     i64::try_from(epoch).ok()?.checked_mul(1000)
@@ -77,7 +127,8 @@ pub fn local_view()->stackchan_super_core::ui::local_apps::View{
         clock_ready,ring_clock,volume:s.volume,speaker:s.speaker,storage_state,appearance
     }})
 }
-pub fn ringing()->bool{critical_section::with(|cs|{STATE.borrow(cs).borrow().jobs.ringing()})}
+pub fn ringing()->bool{critical_section::with(|cs|{let s=STATE.borrow(cs).borrow();s.playing_reminder.is_some()||s.jobs.ringing()})}
+fn reminder_stopped()->bool{critical_section::with(|cs|STATE.borrow(cs).borrow().playing_reminder.is_none())}
 pub fn open_clock(){
     let p=wall_clock::now().and_then(|(epoch,_)|stackchan_super_core::system::rtc::Parts::from_jst(epoch)).unwrap_or(stackchan_super_core::system::rtc::Parts::initial());
     critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();s.clock_parts=p;s.clock_field=0;s.clock_result=0;});
@@ -148,7 +199,8 @@ pub async fn clock(){
     loop{
         let epoch=epoch_ms();
         let phase=critical_section::with(|cs|{let mut s=STATE.borrow(cs).borrow_mut();
-            if let Some(kind)=s.jobs.tick(epoch,now()){if s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{let tone=s.sounds.get(kind);s.pending=Some(Sound::Reminder(kind,tone));s.sound=SoundState::Queued;}}
+            if let Some(row)=s.jobs.tick_row(epoch,now()){if s.speaker&&s.pending.is_none()&&s.sound!=SoundState::Playing{let tone=s.sounds.get(row.kind);let sources=s.files.candidates(file_kind(row.kind),row.id);s.pending=Some(Sound::Reminder(row.id,row.kind,tone,sources));s.sound=SoundState::Queued;}}
+            let rows=s.jobs.rows(now());s.files.retain(|id|rows.iter().flatten().any(|r|r.id==id&&r.kind==Kind::Alarm));
             s.jobs.first(Kind::Timer,now()).map_or(Phase::Idle,|r|if r.ringing{Phase::Ringing}else{Phase::Running})});
         if phase!=previous{log::info!("[timer] state={:?}",phase);previous=phase;}
         mic::watchdog();
@@ -161,3 +213,15 @@ pub mod wall_clock;
 pub mod camera;
 
 pub mod jobs;
+
+fn file_kind(kind:Kind)->crate::sound_selection::Kind{match kind{Kind::Alarm=>crate::sound_selection::Kind::Alarm,Kind::Timer=>crate::sound_selection::Kind::Timer}}
+pub fn set_default_file(kind:Kind,path:Option<crate::sound_path::SoundPath>)->Result<(),Error>{
+    if crate::storage::request::commit_requested(){return Err(Error::Busy);}
+    critical_section::with(|cs|STATE.borrow(cs).borrow_mut().files.set_default(file_kind(kind),path));Ok(())
+}
+pub fn default_file(kind: Kind) -> Option<crate::sound_path::SoundPath> {
+    critical_section::with(|cs| STATE.borrow(cs).borrow().files.default_path(file_kind(kind)))
+}
+pub fn alarm_file(id: u32) -> Option<crate::sound_path::SoundPath> {
+    critical_section::with(|cs| STATE.borrow(cs).borrow().files.alarm_path(id))
+}

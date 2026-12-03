@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 qrcodegen-no-heap = "=1.8.1"
+lamfat = { version = "=0.4.2", default-features = false, features = ["alloc", "lfn", "unicode"] }
 
 [build-dependencies]
 fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }

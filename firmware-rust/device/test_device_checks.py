@@ -12,6 +12,9 @@ def boot():
 class Checks(unittest.TestCase):
     def test_boot(self):
         self.assertEqual(validate(boot()), (60000,200))
+    def test_stack_panic_before_first_marker(self):
+        with self.assertRaisesRegex(ValueError, "startup stack out of range"):
+            validate("ESP-ROM\nstack pointer out of range: sp=0x1234\n")
     def test_missing_heartbeat(self):
         with self.assertRaises(ValueError):
             validate(boot().rsplit("\n",1)[0])

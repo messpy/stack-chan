@@ -2,23 +2,26 @@
 # Local Rust build + verified app-only flash. Never invokes legacy XS tooling.
 if [ -t 1 ]; then clear; fi
 umask 077
+set -o pipefail
 STEP=preflight
 LOG=
 fatal() {
     printf '[FATAL] STEP=%s REASON=%s\n' "$STEP" "$1" >&2
     if [ -n "$LOG" ] && [ -f "$LOG" ]; then
         # Show only safe progress markers, not compiler source or credentials.
-        grep -E '^\[(INFO|ACTION|CHECK|WARN|FATAL)\] (STEP=|PASS STEP=|PRIVATE_LOG_DIR=|FAILED_LOG=|Write attempted|BUILD PASS:)' "$LOG" | tail -20 >&2
+        printf '[INFO] LOG_TAIL (safe progress markers)\n' >&2
+        grep -E '^\[(INFO|ACTION|CHECK|WARN|FATAL)\] (STEP=|PASS STEP=|PRIVATE_LOG_DIR=|FAILED_LOG=|Write attempted|BUILD PASS:|SOURCE_COMMIT=)' "$LOG" | tail -20 >&2
         printf '[INFO] PRIVATE_LOG=%s\n' "$LOG" >&2
     fi
-    if [ -t 0 ] && [ -t 1 ]; then read -r -p 'Enterで終了: ' _; fi
     exit 1
 }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || fatal "repository not found"
-MODE= MAC= IDENTITY_BACKUP= PORT=/dev/ttyACM0 YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=180
+MODE= MAC= IDENTITY_BACKUP= PORT= YES= EXPECTED= CONFIG= LOCAL_AP= SECONDS_CAPTURE=90 PR131= PROVISION=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --check|--write) [ -z "$MODE" ] || fatal "duplicate mode"; MODE="${1#--}"; shift;;
+        --pr131) PR131=yes; shift;;
+        --provision-settings) PROVISION=yes; shift;;
         --yes) YES=yes; shift;;
         --mac|--identity-backup|--port|--commit|--wifi-config|--seconds)
             [ "$#" -ge 2 ] || fatal "missing value for $1"
@@ -31,29 +34,20 @@ while [ "$#" -gt 0 ]; do
                 --seconds) SECONDS_CAPTURE="$2";;
             esac
             shift 2;;
+        --pr131) PR131=yes; shift;;
+        --provision-settings) PROVISION=yes; shift;;
         --local-ap) LOCAL_AP=yes; shift;;
         *) fatal "unknown option: $1";;
     esac
 done
 [ -n "$MODE" ] && [ "$YES" = yes ] || fatal "specify --check or --write and --yes"
 [ -z "$MAC" ] || [ -z "$IDENTITY_BACKUP" ] || fatal "choose --mac or --identity-backup"
-if [ -n "$IDENTITY_BACKUP" ]; then
-    STEP=historical_identity
-    echo "[CHECK] STEP=$STEP"
-    MAC="$(python3 "$ROOT/firmware-rust/device/identity_from_backup.py" "$IDENTITY_BACKUP")" || fatal "historical backup identity verification failed"
-    echo "[INFO] PASS STEP=historical_identity; fresh device identity will be compared before writing"
-fi
-[[ "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || fatal "independently known --mac or --identity-backup required"
-[[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] || fatal "full expected --commit required"
+[ -z "$EXPECTED" ] || [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] || fatal "full expected --commit required"
+[ -n "$EXPECTED" ] || [ "$PR131" = yes ] || fatal "specify --pr131 or a full --commit"
 [[ "$SECONDS_CAPTURE" =~ ^[0-9]{2,3}$ ]] && ((10#$SECONDS_CAPTURE>=90 && 10#$SECONDS_CAPTURE<=600)) || fatal "seconds must be 90..600"
 [ -z "$LOCAL_AP" ] || [ -z "$CONFIG" ] || fatal "choose --local-ap or --wifi-config"
 [ "$(uname -s)" = Linux ] && [ "${GITHUB_ACTIONS:-}" != true ] || fatal "local Linux only"
-for cmd in git python3 cargo rustup flock udevadm fuser sha256sum mktemp tee realpath; do command -v "$cmd" >/dev/null || fatal "missing $cmd"; done
-[ "$(git -C "$ROOT" rev-parse HEAD)" = "$EXPECTED" ] || fatal "unexpected source commit"
-STATUS="$(git -C "$ROOT" status --porcelain --untracked-files=all)" || fatal "git status failed"
-[ -z "$STATUS" ] || fatal "source tree is not clean"
-[ -c "$PORT" ] && [ -r "$PORT" ] && [ -w "$PORT" ] || fatal "USB serial not accessible"
-if fuser -s "$PORT"; then fatal "serial in use; close monitor first"; fi
+for cmd in git python3 cargo rustup flock udevadm fuser sha256sum mktemp tee realpath tar; do command -v "$cmd" >/dev/null || fatal "missing $cmd"; done
 BASE="$HOME/Stackchan_Projects/rust-backups"
 mkdir -p "$BASE" || fatal "backup directory unavailable"
 exec 9>"$BASE/update.lock" || fatal "lock unavailable"
@@ -67,6 +61,34 @@ run() {
     "$@" >"$LOG" 2>&1 || fatal "command failed; inspect private log"
     printf '[INFO] PASS STEP=%s\n' "$STEP"
 }
+STEP=source
+if [ "$PR131" = yes ]; then
+    # Isolate this fetch from FETCH_HEAD updates by other linked worktrees.
+    PR_REF=refs/stackchan/update/pr131
+    run git -C "$ROOT" fetch --no-write-fetch-head https://github.com/messpy/stack-chan.git "+refs/pull/131/head:$PR_REF"
+    PR_HEAD="$(git -C "$ROOT" rev-parse --verify "$PR_REF^{commit}")" || fatal "PR head unavailable"
+    [ -z "$EXPECTED" ] || [ "$PR_HEAD" = "$EXPECTED" ] || fatal "PR head differs from requested commit"
+    EXPECTED="$PR_HEAD"
+fi
+[ "$(git -C "$ROOT" rev-parse --verify "$EXPECTED^{commit}")" = "$EXPECTED" ] || fatal "source commit unavailable"
+echo "[INFO] SOURCE_COMMIT=$EXPECTED"
+SOURCE="$RUN/source"
+mkdir "$SOURCE" || fatal "cannot create source export"
+LOG="$RUN/source-export.log"
+(git -C "$ROOT" archive "$EXPECTED" firmware-rust firmware/host/modules/ui/assets/fonts/k8x12.ttf | tar -xf - -C "$SOURCE") >"$LOG" 2>&1 || fatal "source export failed"
+printf '%s\n' "$EXPECTED" > "$RUN/source-commit.txt" || fatal "cannot save source receipt"
+STEP=historical_identity
+LOG="$RUN/$STEP.log"
+if [ -z "$MAC" ]; then
+    if [ -z "$IDENTITY_BACKUP" ]; then
+        IDENTITY_BACKUP="$(python3 "$ROOT/firmware-rust/device/identity_from_backup.py" --discover 2>"$LOG")" ||
+            fatal "historical identity discovery failed"
+    fi
+    MAC="$(python3 "$ROOT/firmware-rust/device/identity_from_backup.py" "$IDENTITY_BACKUP" 2>"$LOG")" ||
+        fatal "historical backup identity verification failed"
+    echo "[INFO] PASS STEP=historical_identity BACKUP=$IDENTITY_BACKUP"
+fi
+[[ "$MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || fatal "independently known device identity required"
 STEP=toolchain
 ESP_ENV="${STACKCHAN_ESP_ENV:-$HOME/export-esp.sh}"
 if [ -f "$ESP_ENV" ]; then source "$ESP_ENV" || fatal "ESP environment failed"; fi
@@ -92,18 +114,19 @@ if [ -n "$CONFIG" ]; then
     case "$CONFIG" in "$ROOT"/*) fatal "keep Wi-Fi configuration outside repository";; esac
 fi
 STEP=host_tests
-run cargo +stable test --manifest-path "$ROOT/firmware-rust/Cargo.toml"
+run cargo +stable test --manifest-path "$SOURCE/firmware-rust/Cargo.toml"
 STEP=device_tests
 run "$PY" -m unittest discover -s "$ROOT/firmware-rust/device" -p 'test_*.py'
-STEP=source_recheck
-[ "$(git -C "$ROOT" rev-parse HEAD)" = "$EXPECTED" ] || fatal "source commit changed"
-STATUS="$(git -C "$ROOT" status --porcelain --untracked-files=all)" || fatal "git status failed"
-[ -z "$STATUS" ] || fatal "source tree changed"
+STEP=updater_tests
+run env PYTHONPATH="$ROOT/firmware-rust/device" "$PY" -m unittest test_flash_cores3 test_identity_from_backup
 STEP=verified_flash
 LOG="$RUN/$STEP.log"
-ARGS=("$MODE" --port "$PORT" --mac "$MAC" --seconds "$SECONDS_CAPTURE" --yes)
+ARGS=("$MODE" --mac "$MAC" --seconds "$SECONDS_CAPTURE" --source-root "$SOURCE" --yes)
+[ -z "$PORT" ] || ARGS+=(--port "$PORT")
+[ -z "$IDENTITY_BACKUP" ] || ARGS+=(--identity-backup "$IDENTITY_BACKUP")
+[ -z "$PROVISION" ] || ARGS+=(--provision-settings)
 [ -z "$CONFIG" ] || ARGS+=(--wifi-config "$CONFIG")
-# Keep interactive RST instructions visible, save all diagnostics privately.
+# Keep update progress visible and save all diagnostics privately.
 # The child prints only step markers, paths, and errors; its raw command logs are private.
 "$PY" -u "$ROOT/firmware-rust/device/flash-cores3.py" "${ARGS[@]}" 2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}

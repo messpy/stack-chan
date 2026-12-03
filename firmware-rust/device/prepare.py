@@ -26,7 +26,10 @@ def main():
     tasks = board / "src/tasks/mod.rs"
     touch = board / "src/tasks/input.rs"
     m = replace_once(manifest.read_text(), '[dependencies]\n',
-                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\n')
+                     '[dependencies]\nstackchan-super-core = { path = "../../super-core" }\nembassy-futures = "0.1"\nembassy-sync = "0.8"\nlamfat = { version = "=0.4.2", default-features = false, features = ["alloc", "lfn", "unicode"] }\nbase64 = { version = "=0.22.1", default-features = false }\nserde = { version = "1", default-features = false, features = ["derive"] }\nserde-json-core = "0.6"\n')
+    # Shared SPI and circular I2S use the audited HAL API and DMA semantics.
+    m = replace_once(m, 'esp-hal = { version = "1.1",',
+                     'esp-hal = { version = "=1.1.2",')
     s = main_rs.read_text()
     s = replace_once(s, "mod config;\n", "")
     start = "    let mut config_store = config::ConfigStore::new(board.flash);"
@@ -88,12 +91,38 @@ def main():
     bsp_text = replace_once(bsp_text, "                let _ = servo.output_enable();\n", "")
     # One-shot DMA for up to one second of stereo PCM (96,000 bytes).
     bsp_text = replace_once(bsp_text, "esp_hal::dma_descriptors!(0, 32768)", "esp_hal::dma_descriptors!(0, 96000)")
+    driver = upstream / "m5drivers-rs/src/ili9342_dma.rs"
+    driver.write_text(replace_once(driver.read_text(), "    /// Swap the bus", """    /// Borrow the bus and pins while no display operation is active.
+    pub fn bus_and_pins(&mut self) -> (&mut BUS, &mut DC, &mut CS) {
+        (&mut self.bus, &mut self.dc, &mut self.cs)
+    }
+
+    /// Swap the bus"""))
+    # Keep upstream panel initialization and avatar rendering; share the
+    # initialized driver through the Core 0 executor.
+    a = bsp_text.index("type LcdDriverTy =")
+    b = bsp_text.index("pub type HeadTy", a)
+    bsp_text = bsp_text[:a] + 'include!("shared_spi.rs");\n' + bsp_text[b:]
+    bsp_text = replace_once(bsp_text, "-> &'static mut DisplayTy {", "-> &'static DisplayTy {")
+    bsp_text = replace_once(bsp_text, "let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = esp_hal::dma_buffers!(64, 16384);", "let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = esp_hal::dma_buffers!(512, 16384);")
+    bsp_text = replace_once(bsp_text, "    let spi_bus = Spi::new(", """    let mut dc = esp_hal::gpio::Flex::new(dc);
+    dc.apply_output_config(&OutputConfig::default());
+    dc.set_low();
+    dc.set_output_enable(true);
+    let spi_bus = Spi::new(""")
+    bsp_text = replace_once(bsp_text, "    .with_mosi(mosi)\n", "    .with_mosi(mosi)\n    .with_miso(dc.peripheral_input())\n")
+    bsp_text = replace_once(bsp_text, "    let dc = Output::new(dc, Level::Low, OutputConfig::default());\n", "")
+    bsp_text = replace_once(bsp_text, "    DISPLAY.init(DisplayTy(lcd.map_bus(|b| b.into_async())))",
+                           "    lcd.bus_and_pins().2.set_high();\n    DISPLAY.init(DisplayTy::new(lcd.map_bus(|b| b.into_async())))")
+    bsp_text = replace_once(bsp_text, "pub display: &'static mut DisplayTy", "pub display: &'static DisplayTy")
+    shutil.copy2(root / "device/board/shared_spi.rs", board / "src/board/shared_spi.rs")
     bsp.write_text(bsp_text + "\n" + (root / "device/board/init.rs").read_text())
     bsp_mod.write_text(bsp_mod.read_text() + '\n#[cfg(feature = "cores3")]\npub use cores3::{initialize, telemetry, CameraSensor};\n')
     shutil.copy2(root / "device/board/gc0308_regs.rs", board / "src/board/gc0308_regs.rs")
     shutil.copy2(root / "device/main.rs", main_rs)
     shutil.copy2(root / "device/boot.rs", board / "src/boot.rs")
     shutil.copy2(root / "device/api.rs", board / "src/api.rs")
+    shutil.copy2(root / "device/usb_rpc.rs", board / "src/usb_rpc.rs")
     shutil.copy2(root / "device/face/render.rs", board / "src/face.rs")
     shutil.copytree(root / "device/network", board / "src/network")
     shutil.copytree(root / "device/runtime", board / "src/runtime")

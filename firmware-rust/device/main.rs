@@ -22,3 +22,7 @@ fn main() -> ! {
 mod storage;
 
 mod api;
+
+mod usb_rpc;
+
+use stackchan_super_core::audio::{sound_path, sound_selection};

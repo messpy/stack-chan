@@ -1,6 +1,5 @@
 //! Native Rust SimpleFace task, no upstream avatar VM or JavaScript at runtime.
 use embassy_time::{Duration, Instant, Timer};
-use m5stack_avatar_rs::stackchan::AsyncDisplay;
 use stackchan_super_core::face::{Motion, Pose, TILES, MAX_BAND_BYTES, render_band};
 use log::{info, error};
 use crate::board::DisplayTy;
@@ -38,14 +37,21 @@ pub fn scroll_drawer(screen:Screen,delta:i32){
     if next!=drawer_scroll(){SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(next,Ordering::Relaxed);}
 }
 pub fn navigate(screen:Screen){BAR_REVEAL.store(false,Ordering::Relaxed);note_activity();SCREEN_VISIBLE.store(255,Ordering::Relaxed);DRAWER_SCROLL.store(0,Ordering::Relaxed);SCREEN_REQUEST.store(screen as u8,Ordering::Relaxed);}
+pub fn file_stop_hit(x: u16, y: u16) -> bool {
+    (108..212).contains(&x) && (192..228).contains(&y)
+}
 pub fn visible_screen()->Option<Screen>{let n=SCREEN_VISIBLE.load(Ordering::Relaxed);if n==255{None}else{Some(Screen::from_u8(n))}}
 fn requested_screen()->Screen{Screen::from_u8(SCREEN_REQUEST.load(Ordering::Relaxed))}
-async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage,bar:bool)->bool{
+async fn paint_menu(display:&DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Screen,wifi:menu::WifiState,pose:Pose,status:stackchan_super_core::ui::status::Status,scroll:u16,speaker:bool,local:stackchan_super_core::ui::local_apps::View,idle:IdleStage,bar:bool,file_playing:bool)->bool{
     // Full composited draw on navigation; no second LCD owner or framebuffer.
     for y in (0..240).step_by(2){
         for row in 0..2{
             for x in 0..320{
                 let chrome=if screen==Screen::Face&&!bar{None}else{menu::pixel_view(screen,x as u16,(y+row) as u16,wifi,status,scroll,pose.emotion,speaker,local)};
+                let chrome = if file_playing && file_stop_hit(x as u16, (y + row) as u16) {
+                    let text = stackchan_super_core::ui::font::pixel("停止", x as u16, (y + row) as u16, 144, 202, 16);
+                    Some(if text { 0xffff } else { 0xc208 })
+                } else { chrome };
                 let value=chrome.unwrap_or_else(||{
                     if if idle==IdleStage::Awake{stackchan_super_core::face::white_pixel(pose,x as u16,(y+row) as u16)}else{stackchan_super_core::power::idle::sleep_pixel(idle,x as u16,(y+row) as u16,0)}{0xffff}else{0}
                 });
@@ -57,7 +63,7 @@ async fn paint_menu(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],screen:Sc
     }
     true
 }
-async fn sleep_marks(display:&mut DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],step:u8)->bool{
+async fn sleep_marks(display:&DisplayTy,buf:&mut[u8;MAX_BAND_BYTES],step:u8)->bool{
     // The original Zzz region does not overlap the eyes or AppBar.
     for y in (63..117).step_by(2){
         for row in 0..2{for x in 244..320{
@@ -103,7 +109,7 @@ pub fn toggle_qr()->bool{
 
 // Two full LCD scanlines fit in the existing 1440-byte DMA band buffer.
 // The face task remains the only owner of the display.
-async fn paint_setup(display: &mut DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<(&WifiQr,Option<&WifiQr>)>) -> bool {
+async fn paint_setup(display: &DisplayTy, buf: &mut [u8; MAX_BAND_BYTES], qr: Option<(&WifiQr,Option<&WifiQr>)>) -> bool {
     const WIDTH: usize = 320;
     const ROWS: usize = 2;
     const LEN: usize = WIDTH * ROWS * 2;
@@ -133,7 +139,7 @@ pub fn request_expression(e:Emotion){note_activity();REQUESTED.store(encode(e),O
 pub fn expression_status()->(Emotion,Option<Emotion>){(decode(REQUESTED.load(Ordering::Relaxed)).unwrap_or(Emotion::Neutral),decode(APPLIED.load(Ordering::Relaxed)))}
 
 #[embassy_executor::task]
-pub async fn render(display: &'static mut DisplayTy) {
+pub async fn render(display: &'static DisplayTy) {
     let started = Instant::now().as_millis();
     let mut motion = Motion::new(0x53434641);
     let mut previous: Option<Pose> = None;
@@ -158,8 +164,14 @@ pub async fn render(display: &'static mut DisplayTy) {
     loop {
         let now = Instant::now().as_millis();
         let ringing=crate::runtime::ringing();
-        if ringing&&ring_previous.is_none(){ring_previous=Some(requested_screen());navigate(Screen::Ringing);}
-        else if !ringing{if let Some(previous_screen)=ring_previous.take(){navigate(previous_screen);}}
+        let file_playing = crate::runtime::sound::file_playing();
+        if ringing {
+            ring_previous.get_or_insert_with(requested_screen);
+            let target = if file_playing { Screen::Face } else { Screen::Ringing };
+            if requested_screen() != target { navigate(target); }
+        } else if let Some(previous_screen) = ring_previous.take() {
+            navigate(previous_screen);
+        }
         let ap = control::state() == control::State::Ap;
         let toggle=QR_TOGGLE.swap(false,Ordering::Relaxed);
         // Complete the first face frame before presenting the setup overlay.
@@ -238,11 +250,11 @@ pub async fn render(display: &'static mut DisplayTy) {
         let view_emotion=if stackchan_super_core::ui::drawer::is_drawer(screen){Some(pose.emotion)}else{None};
         // First face transfer remains measured by the existing boot path.
         if frames>0 {
-            let key=(screen,wifi,status,scroll,speaker,view_emotion,local,stage,bar);
+            let key=(screen,wifi,status,scroll,speaker,view_emotion,local,stage,bar,file_playing);
             if menu_drawn!=Some(key){
                 SCREEN_VISIBLE.store(255,Ordering::Relaxed);
                 APPLIED.store(255,Ordering::Relaxed);
-                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage,bar).await{
+                if !paint_menu(display,&mut buf,screen,wifi,pose,status,scroll,speaker,local,stage,bar,file_playing).await{
                     menu_drawn=None;
                     error!("[ui] state=draw_failed");
                     Timer::after(Duration::from_millis(500)).await;

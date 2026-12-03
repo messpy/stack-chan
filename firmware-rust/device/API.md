@@ -173,13 +173,58 @@ Rust supports the next occurrence only, RAM reservations, built-in tones,
 and no stored title or per-alarm filename. No automatic retry after an
 ambiguous POST error. No SD playback tool is advertised.
 
-## Long WAV groundwork
+## Long WAV reminder playback
 
-The no_std FAT32 reader supports bounded read-only sector access, UTF-16
-long filenames, short names, and fragmented files. The canonical WAV
-header parser accepts long 24 kHz mono PCM16 data without allocating the
-whole file; the one-second HTTP upload limit remains unchanged. The PCM
-staging ring handles backpressure, wrap, EOF padding and counts producer
-starvation, NOT hardware DMA underruns. The runtime LCD/SD SPI pin mux
-adapter, continuous I2S DMA consumer, per-alarm file selection and
-persistence still need implementation. No full-length song playback claim.
+The read-only FAT32 reader streams canonical 24 kHz mono PCM16 WAV and
+supports UTF-16 long filenames. LCD DMA and SD share SPI2 under one owner.
+I2S circular DMA uses a fixed buffer independent of file size. A failed file
+falls back to the next configured source. The HTTP upload limit remains one
+second. The direct USB CLI and explicit settings save are in [COMMANDS.md](COMMANDS.md).
+
+## Experimental USB RPC (Issue #130)
+
+USB is independent of Wi-Fi. A private config may specify a 32 lowercase hex
+`usb_token`; if omitted the existing web_token is used. Empty disables USB.
+Use a separate USB token for USB-only builds with mode off. No credentials in CI.
+Host: install pyserial, close other serial monitors, then run
+`python3 firmware-rust/device/rust-mcp-bridge.py check --usb /dev/ttyACM0`.
+The same option works with serve. Requests are newline JSON objects containing
+id (u32), token, method, path, and an optional UTF-8 file on sound mutations; responses are newline @SC JSON with matching id,
+ok and result/error. Only clock and reminder/timer routes are allowed. No
+legacy Hub wire compatibility is claimed. No automatic retry after timeout.
+Alarm registration remains RAM-only until explicit settings save. Build and
+physical USB validation are required before use.
+
+### SD audio directory listing over USB
+
+Send an authenticated `GET /api/sd/audio` with an optional `file` directory
+path (default `/sd`, maximum 360 UTF-8 bytes). The result contains `items`
+with `name`, `kind` (`directory` or `file`), and `bytes`, plus a `next`
+cursor or null. For the next page send the numeric `cursor` without
+`file`. A new scan replaces the previous cursor. Pages may be empty
+and still have a continuation. Files are filtered by the WAV or MP3
+extension. The API neither plays audio nor changes SD contents.
+
+
+### Rename an SD audio entry over USB
+
+Use authenticated `POST /api/sd/audio/rename` with `file` (the exact existing
+long path) and `name` (the new ASCII filename in the same directory).
+Success returns `{"renamed":true}` after sector readback. The operation
+preserves the FAT short alias and file contents. It refuses collisions,
+referenced filenames, and changes requiring more than one directory sector.
+If write verification fails, list the directory before retrying.
+
+### Upload files to FAT32 over authenticated USB
+
+Start with `POST /api/sd/upload/start`, providing `name` (final basename),
+`size` (file bytes, maximum 4,294,967,295), and optional `file` (an existing
+SD directory, default `/sd`). The reply contains the effective `name`,
+`cursor`, and `offset: 0`. Leading non-ASCII names receive `file-`.
+
+Send `POST /api/sd/upload/chunk` with that cursor, the acknowledged byte
+`offset`, and standard Base64 `data` for up to 2,048 bytes. Wait for each
+acknowledgment. Finish with `POST /api/sd/upload/finish`, sending the cursor
+and unsigned `crc32` of the complete decoded file. Success returns
+`{"saved":true}`. To cancel use `POST /api/sd/upload/abort` and the cursor.
+There is no automatic retry of a write or ambiguous finish.

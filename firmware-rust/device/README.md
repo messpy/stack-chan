@@ -284,14 +284,40 @@ Tap the top-right menu icon for a 160px right Drawer; tap its left-side apps ico
 Closing AP without a usable STA return switches to unconnected STA (radio remains initialized); open AP again from the existing Wi-Fi screen. Uncommitted profile changes are discarded. Flash writes remain disabled. Sleep face follows the original 10-minute dots and 30-minute Zzz overlay; touch or busy activity wakes it. The chip remains awake so alarms and timers continue. Physical verification required.
 
 ## Integrated local Rust update (supersedes earlier face-only instructions)
-Use a clean dedicated checkout of stackchan-super-rust at an explicitly verified full commit, never the legacy ~/stackchan.sh TypeScript path. After installing the ESP Xtensa toolchain, run:
+Run from the dedicated Rust checkout with the ESP Xtensa toolchain installed.
 
-    bash firmware-rust/device/update-cores3.sh --write --yes --commit FULL_COMMIT_SHA --mac EXPECTED_MAC --port /dev/ttyACM0 --local-ap
+    bash firmware-rust/device/update-cores3.sh --write --yes --pr131 --local-ap
 
-`--check` instead of `--write` builds and performs the same verified backup/partition planning, without writing flash (USB reset still occurs). `--local-ap` creates or reuses a mode-0600 file at ~/.config/stackchan/rust-local-ap.json, with random dedicated AP credentials and web token. Starts offline; activate AP from Wi-Fi menu; no servo, IR, or mic opt-in by default. `--wifi-config` instead uses a private explicit configuration outside the repository. No fixture credentials. Uses a private esptool 5.1.0/pyserial 3.5 venv, host and Python regression tests, verified local build and app-only write, full readback and manual RST/180-second startup capture. All device data, logs and credentials stay local. Nonempty OTA metadata, security flags, identity mismatch, missing toolchain or app partition size mismatch stop before write. Do not erase/repartition to bypass. A passing build is not proof of compatible partitions or boot. No automatic GitHub merge or physical write is performed by CI. Flash settings persistence remains disabled.
+The updater fetches PR #131 from messpy, exports the fetched commit for the
+tests and build, and keeps the working checkout in place. Add `--commit`
+with a full SHA to require that exact PR tip. It finds and SHA256-verifies
+local identity backups under `~/Stackchan_Projects/rust-backups`, then matches
+both the USB serial identity and the ROM chip MAC. Backup discovery fails if
+verified backups disagree or no independent identity is available.
+
+Routine updates preserve existing settings at their recorded offset. The
+runtime and backup tools recognize the original aligned tail entries and
+the historically provisioned entry at `0xff9000`. With `--provision-settings`, the updater can restore a previous assignment
+from a private same-chip recovery run. It verifies the two original reads,
+the old app and table readbacks and the unchanged live legacy tail. It takes
+a fresh double-read full backup before the app or table write. Only the
+recorded table sector is written for the assignment, with a full comparison
+of all other bytes afterwards. If there is no unique matching history, an
+erased range alone cannot establish ownership.
+
+After a recovered empty partition boots, settings remain empty until the
+first explicit save. Existing Rust SCS2–SCS5 records are readable and an
+updated save keeps the previous slot intact. Moddable preferences and
+files are preserved on flash and are not imported into the Rust journal.
+
+The private `--local-ap` profile starts with Wi-Fi off. After SHA256-verified
+readback the updater resets via USB and checks ordered startup and progressing
+face heartbeats. Step diagnostics and raw logs stay in private run directories.
+`--check` performs planning without writing and resets back to the installed
+app after the inspection.
 
 ## Legacy CoreS3 table and resume without rebuilding
-Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. Fresh double read/SHA256, chip identity, security, app image fit and full readback remain mandatory. No table or data partition rewrite. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
+Observed physical 16 MiB layout: nvs 0x9000/0x6000, phy_init 0xf000/0x1000, factory 0x10000/0xf90000, xs 0xfa0000/0x40000, storage 0xfe0000/0x10000. Accept checksum-less tables ONLY if every entry matches this exact sequence and the entire unused sector is erased. Invalid MD5 and any other checksum-less layout fail closed. For settings provisioning, a fresh double read, SHA256, chip identity, security and full readback are required. Only the dedicated settings entry may be appended. A prior private rust-flash run that never attempted write can be resumed via `flash-cores3.py write --resume-run PATH --mac EXPECTED_MAC --port /dev/ttyACM0 --yes`. It verifies the original ELF receipt and SHA256, reconverts the ELF, checks the result against the original BIN SHA256 and takes fresh backups. No Rust recompilation. Physical boot remains unverified.
 
 
 ## Simultaneous AP QR codes and browser categories (current behavior)
@@ -335,18 +361,14 @@ settings. Wall-clock alarms retain once/daily semantics, monotonic timers
 do not depend on wall-clock corrections. The local and authenticated AP web
 screens share the reservations; standard/low/high tones can be selected for
 alarm, timer or both in the audio tab. Reservation and newly changed tone
-settings are RAM-only; the SCS3 snapshot extends SCS2 with two tone fields
-and legacy decoding. Boot restores the stored tone fields if a valid settings
-partition exists. Actual settings writes remain disabled. In particular the
-legacy physical partition table has no scsettings partition, and esp-radio
-0.18 Drop does not provide verified deinitialization; do not enable a live
-flash write or silently store unencrypted Wi-Fi passwords.
+settings take effect in RAM. Explicit save on a provisioned `scsettings`
+partition persists alarms, tones and WAV paths as one verified record.
+The legacy physical partition table has no `scsettings`; the app-only
+flash workflow preserves that table.
 
-SD: probe at boot before LCD takes SPI2/DMA ownership. SD CS stays high
-afterward. CRC-checked read-only SD v2 block access and FAT32 boot-sector
-recognition only, not a mounted filesystem. No runtime bus switching,
-file listing, writes, or SD audio playback. No SD is a nonfatal result.
-Verify display and card probe on actual CoreS3 before enabling more features.
+SD uses read-only FAT32 sector access. GPIO35 switches between LCD DC and
+SD MISO between LCD DMA transfers. Reminder WAV playback, fallback and touch
+stop are documented in [COMMANDS.md](COMMANDS.md).
 
 Audio: authenticated RAM-only canonical 24 kHz mono PCM16 WAV upload,
 maximum 48,044 bytes (one second), 1024-byte sequential chunks, strict

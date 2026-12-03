@@ -1,9 +1,19 @@
-//! Read-only SD SPI protocol. Transport must enforce SPI timing and deadlines.
+//! SD SPI protocol with block reads and explicit single-block writes. Transport must enforce SPI timing and deadlines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { Io, Timeout, Response, Unsupported, Address, Crc }
+pub enum Error { Io, Timeout, Response, Unsupported, Address, Crc, AlreadyExists }
 pub trait Spi {
     fn select(&mut self, active: bool) -> Result<(), Error>;
     fn transfer(&mut self, byte: u8) -> Result<u8, Error>;
+    fn read_bytes(&mut self, data: &mut [u8]) -> Result<(), Error> {
+        for byte in data { *byte = self.transfer(0xff)?; }
+        Ok(())
+    }
+    fn write_bytes(&mut self, data: &[u8]) -> Result<(), Error> {
+        for &byte in data { self.transfer(byte)?; }
+        Ok(())
+    }
+    fn write_wait_expired(&self) -> bool { false }
+    fn data_wait_expired(&self) -> bool { false }
     fn delay_ms(&mut self, ms: u32);
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,14 +100,65 @@ impl Card {
             if command(s,17,arg)?!=0{return Err(Error::Response)}
             let mut token=false;
             for _ in 0..10000 {
+                if s.data_wait_expired() { return Err(Error::Timeout); }
                 match s.transfer(0xff)?{0xfe=>{token=true;break},0xff=>{},_=>return Err(Error::Response)}
             }
             if !token{return Err(Error::Timeout)}
-            for b in out.iter_mut(){*b=s.transfer(0xff)?;}
+            s.read_bytes(out)?;
             let crc=u16::from_be_bytes([s.transfer(0xff)?,s.transfer(0xff)?]);
             if data_crc(out)!=crc{return Err(Error::Crc)} Ok(())
         })
     }
+    pub fn read_cid(&self, spi: &mut impl Spi) -> Result<[u8; 16], Error> {
+        transaction(spi, |s| {
+            if command(s, 10, 0)? != 0 { return Err(Error::Response); }
+            for _ in 0..10000 {
+                if s.data_wait_expired() { return Err(Error::Timeout); }
+                match s.transfer(0xff)? {
+                    0xff => {}
+                    0xfe => {
+                        let mut cid = [0; 16];
+                        s.read_bytes(&mut cid)?;
+                        let crc = u16::from_be_bytes([s.transfer(0xff)?, s.transfer(0xff)?]);
+                        if data_crc(&cid) != crc { return Err(Error::Crc); }
+                        return Ok(cid);
+                    }
+                    _ => return Err(Error::Response),
+                }
+            }
+            Err(Error::Timeout)
+        })
+    }
+
+    pub fn write_block(&self, spi: &mut impl Spi, lba: u32, data: &[u8; 512]) -> Result<(), Error> {
+        let arg = self.argument(lba)?;
+        transaction(spi, |s| {
+            if command(s, 24, arg)? != 0 { return Err(Error::Response); }
+            s.transfer(0xff)?;
+            s.transfer(0xfe)?;
+            s.write_bytes(data)?;
+            s.write_bytes(&data_crc(data).to_be_bytes())?;
+            let mut accepted = false;
+            for _ in 0..8 {
+                match s.transfer(0xff)? {
+                    0xff => {}
+                    response if response & 0x1f == 0x05 => { accepted = true; break; }
+                    _ => return Err(Error::Response),
+                }
+            }
+            if !accepted { return Err(Error::Timeout); }
+            for _ in 0..250_000 {
+                if s.write_wait_expired() { return Err(Error::Timeout); }
+                if s.transfer(0xff)? == 0xff { return Ok(()); }
+            }
+            Err(Error::Timeout)
+        })?;
+        transaction(spi, |s| {
+            let status = command(s, 13, 0)?;
+            if status == 0 && s.transfer(0xff)? == 0 { Ok(()) } else { Err(Error::Response) }
+        })
+    }
+
 }
 #[cfg(test)]
 mod tests {
@@ -107,6 +168,69 @@ mod tests {
         assert_eq!(command_crc(&[0x48,0,0,1,0xaa]),0x87);
         assert_eq!(data_crc(b"123456789"),0x31c3);
     }
+    struct WriteCard {
+        active: bool,
+        transaction: usize,
+        byte: usize,
+        reject: bool,
+        expire: bool,
+        writes: [usize; 2],
+        crc: [u8; 2],
+        command: [u8; 2],
+    }
+    impl WriteCard {
+        fn new() -> Self {
+            Self { active: false, transaction: 0, byte: 0, reject: false, expire: false,
+                writes: [0; 2], crc: [0; 2], command: [0; 2] }
+        }
+    }
+    impl Spi for WriteCard {
+        fn select(&mut self, active: bool) -> Result<(), Error> {
+            if active { self.transaction += 1; self.byte = 0; }
+            self.active = active;
+            Ok(())
+        }
+        fn transfer(&mut self, sent: u8) -> Result<u8, Error> {
+            if !self.active { return Ok(0xff); }
+            let byte = self.byte;
+            self.byte += 1;
+            if byte == 1 { self.command[self.transaction - 1] = sent; }
+            Ok(match (self.transaction, byte) {
+                (_, 7) | (2, 8) | (1, 11) => 0,
+                (1, 10) if self.reject => 0x0b,
+                (1, 10) => 0x05,
+                _ => 0xff,
+            })
+        }
+        fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+            if self.writes[0] == 0 { self.writes[0] = bytes.len(); }
+            else { self.writes[1] = bytes.len(); self.crc.copy_from_slice(bytes); }
+            Ok(())
+        }
+        fn write_wait_expired(&self) -> bool { self.expire }
+        fn delay_ms(&mut self, _: u32) {}
+    }
+    #[test]
+    fn single_block_write_checks_crc_response_busy_and_status() {
+        let card = Card { addressing: Addressing::Block };
+        let data = [42; 512];
+        let mut spi = WriteCard::new();
+        assert_eq!(card.write_block(&mut spi, 17, &data), Ok(()));
+        assert_eq!(spi.command, [0x40 | 24, 0x40 | 13]);
+        assert_eq!(spi.writes, [512, 2]);
+        assert_eq!(spi.crc, data_crc(&data).to_be_bytes());
+        assert!(!spi.active);
+
+        let mut rejected = WriteCard::new();
+        rejected.reject = true;
+        assert_eq!(card.write_block(&mut rejected, 17, &data), Err(Error::Response));
+        assert!(!rejected.active);
+        let mut busy = WriteCard::new();
+        busy.expire = true;
+        assert_eq!(card.write_block(&mut busy, 17, &data), Err(Error::Timeout));
+        assert!(!busy.active);
+    }
+
     #[test] fn addressing(){
         assert_eq!(Card{addressing:Addressing::Block}.argument(7),Ok(7));
         assert_eq!(Card{addressing:Addressing::Byte}.argument(7),Ok(3584));

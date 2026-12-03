@@ -30,7 +30,7 @@ pub fn expression(name: &str) -> Option<Emotion> {
     }
 }
 
-fn token_matches(expected: &str, received: &str) -> bool {
+pub fn token_matches(expected: &str, received: &str) -> bool {
     if expected.len() != 32 || received.len() != 32 { return false; }
     let mut different = 0u8;
     for (a,b) in expected.bytes().zip(received.bytes()) { different |= a ^ b; }

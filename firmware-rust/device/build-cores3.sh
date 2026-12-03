@@ -24,7 +24,7 @@ if [ "$#" -ne 0 ]; then
 fi
 [ -z "${WIFI_SSID:-}" ] && [ -z "${WIFI_PASS:-}" ] || fatal "unset Wi-Fi build secrets"
 rustup run esp rustc --version || fatal "install Xtensa toolchain with espup"
-command -v xtensa-esp32s3-elf-gcc >/dev/null || command -v xtensa-esp-elf-gcc >/dev/null || fatal "source your espup-generated export-esp.sh"
+CC="$(command -v xtensa-esp32s3-elf-gcc || command -v xtensa-esp-elf-gcc)" || fatal "source your espup-generated export-esp.sh"
 UPSTREAM=fd5c590df68ce2d28a93aa68dd1a4fcd9313d513
 mkdir -p "$ROOT/device/runs" || fatal "cannot create runs"
 RUN="$(mktemp -d "$ROOT/device/runs/build-XXXXXXXX")" || fatal "cannot create run"
@@ -54,6 +54,15 @@ run cargo +esp build --release --no-default-features --features cores3 --target 
 STEP=verify
 ELF="$PWD/target/xtensa-esp32s3-none-elf/release/stackchan-m5stack"
 [ -s "$ELF" ] || fatal "ELF not found"
+# esp-hal checks this same Core 0 interval at startup.
+NM="$("$CC" -print-prog-name=nm)" || fatal "Xtensa nm unavailable"
+SYMBOLS="$("$NM" "$ELF")" || fatal "cannot inspect stack bounds"
+TOP="$(awk '$NF == "_stack_start_cpu0" { print $1 }' <<< "$SYMBOLS")"
+BOTTOM="$(awk '$NF == "_stack_end_cpu0" { print $1 }' <<< "$SYMBOLS")"
+[[ "$TOP" =~ ^[0-9a-fA-F]+$ && "$BOTTOM" =~ ^[0-9a-fA-F]+$ ]] || fatal "Core 0 stack bounds missing"
+STACK_BYTES=$((16#$TOP - 16#$BOTTOM))
+(( STACK_BYTES >= 20 * 1024 )) || fatal "Core 0 stack below 20 KiB ($STACK_BYTES bytes)"
+echo "[INFO] CORE0_STACK_BYTES=$STACK_BYTES" | tee -a "$LOG"
 cp "$ELF" "$RUN/stackchan-super-rust-cores3.elf" || fatal "copy failed"
 cp Cargo.lock "$RUN/Cargo.lock" || fatal "lockfile missing"
 (cd "$RUN" && sha256sum stackchan-super-rust-cores3.elf Cargo.lock submodules.txt > SHA256SUMS && sha256sum -c SHA256SUMS) || fatal "checksum failure"

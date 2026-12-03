@@ -3,7 +3,6 @@
 Never reads a connected device, never rewrites the manifest, and never accepts
 a MAC from the device about to be flashed as the expected identity.
 """
-import re
 import sys
 from pathlib import Path
 from backup_check import macs, sha256, partition_table
@@ -43,11 +42,38 @@ def expected_mac(run):
         raise ValueError("historical chip identity mismatch")
     return identities[0]
 
+def discover_backup(base):
+    """Select the newest verified backup only when all valid identities agree."""
+    valid = []
+    base = Path(base)
+    for run in (base, *base.glob("*")):
+        if run.is_symlink() or not run.is_dir():
+            continue
+        try:
+            valid.append((run.stat().st_mtime, run, expected_mac(run)))
+        except (OSError, ValueError):
+            continue
+    if not valid:
+        raise ValueError("expected exactly one historical CoreS3 identity; none verified")
+    if len({mac for _, _, mac in valid}) != 1:
+        raise ValueError("expected exactly one historical CoreS3 identity; backups identify multiple devices")
+    return max(valid)[1]
+
+
+def auto_mac(base):
+    return expected_mac(discover_backup(base))
+
+
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 2:
+        if len(sys.argv) == 3 and sys.argv[1] == "--auto":
+            print(auto_mac(sys.argv[2]))
+        elif len(sys.argv) == 2 and sys.argv[1] == "--discover":
+            print(discover_backup(Path.home() / "Stackchan_Projects/rust-backups"))
+        elif len(sys.argv) == 2:
+            print(expected_mac(sys.argv[1]))
+        else:
             raise ValueError("one previously verified backup directory required")
-        print(expected_mac(sys.argv[1]))
-    except (OSError, ValueError, UnicodeError) as e:
+    except (OSError, ValueError) as e:
         print("[FATAL] STEP=HISTORICAL_IDENTITY REASON=" + str(e), file=sys.stderr)
         sys.exit(1)

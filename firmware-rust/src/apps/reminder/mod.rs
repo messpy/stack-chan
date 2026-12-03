@@ -42,20 +42,41 @@ impl Scheduler{
     pub const fn new()->Self{Self{slots:[const{None};CAPACITY],next_id:1,cursor:0}}
     pub fn rows(&self,now:u64)->[Option<Row>;CAPACITY]{core::array::from_fn(|i|self.slots[i].as_ref().map(|j|j.row(now)))}
     pub fn saved_alarms(&self)->[Option<SavedAlarm>;CAPACITY]{
-        let mut out=[None;CAPACITY];let mut n=0;
-        for j in self.slots.iter().flatten(){if let Entry::Alarm(a)=&j.entry{if let Some(due)=a.due{
-            out[n]=Some(SavedAlarm{hour:a.hour,minute:a.minute,daily:a.daily,due});n+=1;
-        }}}
-        out
+        let mut alarms = [None; CAPACITY];
+        for (slot, (_, alarm)) in alarms.iter_mut().zip(self.saved_alarm_rows().into_iter().flatten()) {
+            *slot = Some(alarm);
+        }
+        alarms
+    }
+    pub fn saved_alarm_rows(&self) -> [Option<(u32, SavedAlarm)>; CAPACITY] {
+        self.slots.each_ref().map(|slot| {
+            let job = slot.as_ref()?;
+            let Entry::Alarm(alarm) = &job.entry else { return None; };
+            Some((job.id, SavedAlarm {
+                hour: alarm.hour, minute: alarm.minute, daily: alarm.daily, due: alarm.due?,
+            }))
+        })
     }
     /// Restore absolute due times. No stale once alarm is re-armed for tomorrow.
-    pub fn restore_alarms(&mut self,records:[Option<SavedAlarm>;CAPACITY],epoch:Option<i64>){
-        for r in records.into_iter().flatten(){
-            if !r.valid(){continue;}
-            let due=match epoch{Some(now) if r.due<=now=>{if !r.daily{continue;}match next_daily_due(now,r.hour,r.minute){Ok(d)=>d,Err(_)=>continue}},_=>r.due};
-            let mut a=Alarm::new();a.hour=r.hour;a.minute=r.minute;a.daily=r.daily;a.due=Some(due);
-            let _=self.insert(Entry::Alarm(a));
-        }
+    pub fn restore_alarms(&mut self, records: [Option<SavedAlarm>; CAPACITY], epoch: Option<i64>)
+        -> [Option<u32>; CAPACITY]
+    {
+        records.map(|record| {
+            let r = record.filter(|r| r.valid())?;
+            let due = match epoch {
+                Some(now) if r.due <= now => {
+                    if !r.daily { return None; }
+                    next_daily_due(now, r.hour, r.minute).ok()?
+                }
+                _ => r.due,
+            };
+            let mut alarm = Alarm::new();
+            alarm.hour = r.hour;
+            alarm.minute = r.minute;
+            alarm.daily = r.daily;
+            alarm.due = Some(due);
+            self.insert(Entry::Alarm(alarm)).ok()
+        })
     }
     pub fn count(&self)->usize{self.slots.iter().flatten().count()}
     fn insert(&mut self,entry:Entry)->Result<u32,Error>{
@@ -72,10 +93,14 @@ impl Scheduler{
     pub fn ringing(&self)->bool{self.slots.iter().flatten().any(|j|j.row(0).ringing)}
     /// Advance every job even when audio is busy. Rotate priority for simultaneous rings.
     pub fn tick(&mut self,epoch:Option<i64>,now:u64)->Option<Kind>{
+        self.tick_row(epoch,now).map(|row|row.kind)
+    }
+    /// Advance jobs and return the exact ringing reservation, including its ID.
+    pub fn tick_row(&mut self,epoch:Option<i64>,now:u64)->Option<Row>{
         let mut ready=[None;CAPACITY];
         for (i,s) in self.slots.iter_mut().enumerate(){if let Some(j)=s{
             let ring=match &mut j.entry{Entry::Timer(t)=>t.tick(now),Entry::Alarm(a)=>a.tick(epoch,now)};
-            if ring{ready[i]=Some(j.row(now).kind);}
+            if ring{ready[i]=Some(j.row(now));}
             if !j.live(){*s=None;}
         }}
         for n in 0..CAPACITY{let i=(self.cursor+n)%CAPACITY;if let Some(kind)=ready[i]{self.cursor=(i+1)%CAPACITY;return Some(kind);}}
@@ -91,4 +116,24 @@ use super::*;
 #[cfg(test)]mod restore_tests{use super::*;
 #[test]fn restore_does_not_rearm_expired_once(){
 let epoch=1_800_000_000_000;let mut a=Scheduler::new();a.alarm(epoch,7,0,false).unwrap();a.alarm(epoch,8,0,true).unwrap();let saved=a.saved_alarms();let mut b=Scheduler::new();b.restore_alarms(saved,Some(epoch+86_400_000));assert_eq!(b.count(),1);assert!(b.saved_alarms()[0].unwrap().daily);
+}
+#[test]
+fn restored_ids_keep_original_record_positions() {
+    let epoch = 1_800_000_000_000;
+    let mut before = Scheduler::new();
+    before.alarm(epoch, 7, 0, false).unwrap();
+    before.timer(0, 60).unwrap();
+    let daily = before.alarm(epoch, 8, 0, true).unwrap();
+    let rows = before.saved_alarm_rows();
+    assert_eq!(rows[2].unwrap().0, daily);
+    let mut after = Scheduler::new();
+    let restored = after.restore_alarms(rows.map(|r| r.map(|(_, a)| a)), Some(epoch + 86_400_000));
+    let id = restored[2].unwrap();
+    assert_eq!(restored, [None, None, Some(id), None, None, None, None, None]);
+    assert_eq!(after.first(Kind::Alarm, 0).unwrap().id, id);
+
 }}
+
+#[cfg(test)]mod sound_identity_tests{use super::*;
+#[test]fn simultaneous_rings_keep_reservation_identity(){let mut s=Scheduler::new();let a=s.timer(0,10).unwrap();let b=s.timer(0,10).unwrap();assert_eq!(s.tick_row(None,10000).unwrap().id,a);assert_eq!(s.tick_row(None,12000).unwrap().id,b);}
+}
