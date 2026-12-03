@@ -201,6 +201,7 @@ class Session:
                 "independent app backup reads differ")
         (self.run / "app-backup.json").write_text(json.dumps({
             "mac": self.mac, "offset": start, "size": length,
+            "partition_sha256": hashlib.sha256(before[0x8000:0x9000]).hexdigest(),
             "sha256": sha256(saved), "snapshot_sha256": hashlib.sha256(before).hexdigest()
         }, indent=2) + "\n")
         print("[INFO] PASS STEP=APP_BACKUP_VERIFY; exact overwritten sectors verified", flush=True)
@@ -283,7 +284,7 @@ class Session:
         require(macs(log) == {self.mac}, "write chip MAC not confirmed")
         log = self.esp(prefix+"readback", "read-flash", "0", "ALL", self.run / (prefix+"after.bin"))
         require(macs(log) == {self.mac}, "readback chip MAC mismatch")
-        return (self.run / "after.bin").read_bytes()
+        return (self.run / (prefix+"after.bin")).read_bytes()
 
     def boot(self, reset=True):
         self.step = "boot_log"
@@ -347,6 +348,35 @@ class Session:
             raise ValueError("face alive; ordered startup not verified")
         print("[INFO] PASS STEP=BOOT_LOG; visual and functional hardware tests remain")
 
+    def restore_app(self, source):
+        self.step = "restore_app_source"
+        receipt = json.loads((source / "app-backup.json").read_text())
+        require(isinstance(receipt, dict), "invalid app backup receipt")
+        require(receipt.get("mac") == self.mac, "app backup chip identity mismatch")
+        image = source / "app-before.bin"
+        duplicate = source / "app-verify.bin"
+        require(all(p.is_file() and not p.is_symlink() for p in (image, duplicate)),
+                "missing or unsafe app backup")
+        data = image.read_bytes()
+        length = receipt.get("size")
+        require(type(length) is int and length == len(data) and length > 0 and length % SECTOR == 0,
+                "invalid app backup length")
+        require(sha256(image) == sha256(duplicate) == receipt.get("sha256"),
+                "app backup checksum mismatch")
+        before = self.backup()
+        require(hashlib.sha256(before[0x8000:0x9000]).hexdigest() == receipt.get("partition_sha256"),
+                "partition table changed since app backup")
+        app = select_app(before, length)
+        require(app["offset"] == receipt.get("offset"), "app backup offset mismatch")
+        require(data[0] == 0xe9, "invalid original app header")
+        local = self.run / "restore-app.bin"
+        local.write_bytes(data)
+        require(sha256(local) == receipt.get("sha256"), "restore image checksum mismatch")
+        after = self.flash(local, app["offset"])
+        compare_app_write(before, after, app, data)
+        print("[INFO] PASS STEP=RESTORE_APP_READBACK; non-app sectors unchanged")
+        self.boot()
+
     def execute(self):
         if self.args.mode == "boot":
             self.boot(reset=False)
@@ -355,6 +385,9 @@ class Session:
             self.step = "restore_source"
             source = self.args.backup.resolve()
             require(source.is_dir(), "backup directory missing")
+            if (source / "app-backup.json").is_file():
+                self.restore_app(source)
+                return
             checks = (source / "SHA256SUMS").read_text().splitlines()
             for name in ("flash.bin", "verify.bin", "partition-table.bin", "partition-table.json"):
                 require(sha256(source / name) + "  " + name in checks,
@@ -449,11 +482,6 @@ def main():
                 print("[INFO] FAILED_LOG=" + str(session.last_log), file=sys.stderr)
             if session.write_started:
                 print("[WARN] Write attempted; do not assume boot success. Keep backup; use restore mode.", file=sys.stderr)
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            try:
-                input("Enterで終了: ")
-            except (EOFError, KeyboardInterrupt):
-                pass
         return 1
 
 
