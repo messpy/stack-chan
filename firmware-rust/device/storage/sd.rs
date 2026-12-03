@@ -62,3 +62,42 @@ pub fn open_sound(io:&mut impl Blocks,path:crate::sound_path::SoundPath)->Result
     let file=volume.open(io,relative)?;
     volume.reader(file)
 }
+
+/// Bounded PCM producer; the caller supplies a sector adapter for each chunk.
+/// Output is stereo PCM16 at 24 kHz, ready for the speaker DMA consumer.
+pub struct WavStream {
+    reader: Reader,
+    sector: [u8;512],
+    pos: usize,
+    end: usize,
+    remaining: u32,
+}
+impl WavStream {
+    pub fn open(io:&mut impl Blocks,path:crate::sound_path::SoundPath)->Result<Self,sdcard::Error>{
+        let mut reader=open_sound(io,path)?;
+        let size=reader.remaining();
+        let mut sector=[0;512];
+        let end=reader.read(io,&mut sector)?;
+        if end<44{return Err(sdcard::Error::Unsupported);}
+        let remaining=stackchan_super_core::audio::wav::stream_bytes(&sector[..44],size)
+            .map_err(|_|sdcard::Error::Unsupported)?;
+        Ok(Self{reader,sector,pos:44,end,remaining})
+    }
+    pub fn remaining(&self)->u32{self.remaining}
+    /// Produce at most one sector of PCM; zero means clean EOF.
+    pub fn next_stereo(&mut self,io:&mut impl Blocks,volume:u8,out:&mut [u8])->Result<usize,sdcard::Error>{
+        if self.remaining==0{return Ok(0);}
+        if out.len()<4||volume>100{return Err(sdcard::Error::Unsupported);}
+        if self.pos==self.end{
+            self.end=self.reader.read(io,&mut self.sector)?;
+            self.pos=0;
+            if self.end==0{return Err(sdcard::Error::Address);}
+        }
+        let n=(self.end-self.pos).min(self.remaining as usize).min(out.len()/2)&!1;
+        if n==0{return Err(sdcard::Error::Address);}
+        let written=stackchan_super_core::audio::wav::stereo(&self.sector[self.pos..self.pos+n],volume,out)
+            .map_err(|_|sdcard::Error::Unsupported)?;
+        self.pos+=n;self.remaining-=n as u32;
+        Ok(written)
+    }
+}
