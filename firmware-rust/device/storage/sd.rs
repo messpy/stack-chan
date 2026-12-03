@@ -106,6 +106,8 @@ impl WavStream {
 /// deselects both devices before routing GPIO35 as SD MISO.
 /// release deselects SD and restores LCD routing and clock.
 /// Implementations must not yield while the bus is switched.
+/// release_sd must also be safe after a partially failed acquisition.
+/// A restoration failure must latch the owner unavailable until recovery.
 pub trait SharedBus: Spi {
     fn acquire_sd(&mut self)->Result<(),sdcard::Error>;
     fn release_sd(&mut self)->Result<(),sdcard::Error>;
@@ -119,7 +121,12 @@ impl<'a,T:SharedBus> SharedCardBlocks<'a,T>{
 }
 impl<T:SharedBus> Blocks for SharedCardBlocks<'_,T>{
     fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),sdcard::Error>{
-        self.bus.acquire_sd()?;
+        if let Err(error)=self.bus.acquire_sd(){
+            // Acquisition may have changed routing before failing.
+            // The owner must support restoration after partial acquisition.
+            let _=self.bus.release_sd();
+            return Err(error);
+        }
         let read=self.card.read_block(self.bus,lba,out);
         let deselect=self.bus.select(false);
         let restore=self.bus.release_sd();
