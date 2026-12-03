@@ -101,3 +101,28 @@ impl WavStream {
         Ok(written)
     }
 }
+
+/// Hardware owner contract: acquire waits for LCD DMA completion and
+/// deselects both devices before routing GPIO35 as SD MISO.
+/// release deselects SD and restores LCD routing and clock.
+/// Implementations must not yield while the bus is switched.
+pub trait SharedBus: Spi {
+    fn acquire_sd(&mut self)->Result<(),sdcard::Error>;
+    fn release_sd(&mut self)->Result<(),sdcard::Error>;
+}
+pub struct SharedCardBlocks<'a,T:SharedBus>{
+    card:&'a Card,
+    bus:&'a mut T,
+}
+impl<'a,T:SharedBus> SharedCardBlocks<'a,T>{
+    pub fn new(card:&'a Card,bus:&'a mut T)->Self{Self{card,bus}}
+}
+impl<T:SharedBus> Blocks for SharedCardBlocks<'_,T>{
+    fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),sdcard::Error>{
+        self.bus.acquire_sd()?;
+        let read=self.card.read_block(self.bus,lba,out);
+        let deselect=self.bus.select(false);
+        let restore=self.bus.release_sd();
+        read.and(deselect).and(restore)
+    }
+}
