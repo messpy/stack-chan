@@ -141,10 +141,30 @@ impl<F:FlashIo> Store<F> {
         }
         Ok(Self{flash,base,sector})
     }
+    fn erased_range(&mut self, mut offset: u32, end: u32) -> Result<bool, StorageError> {
+        let mut block = [0; 128];
+        while offset < end {
+            let count = (end - offset).min(block.len() as u32) as usize;
+            self.flash.read(offset, &mut block[..count])?;
+            if block[..count].iter().any(|&byte| byte != 0xff) {
+                return Ok(false);
+            }
+            offset += count as u32;
+        }
+        Ok(true)
+    }
+
     fn read(&mut self,slot:u32)->Result<Slot,StorageError>{
         let mut b=[0;LEN];
-        self.flash.read(self.base+slot*self.sector,&mut b)?;
-        if b.iter().all(|&byte|byte==0xff){return Ok(Slot::Empty);}
+        let offset = self.base + slot * self.sector;
+        self.flash.read(offset, &mut b)?;
+        if b.iter().all(|&byte| byte == 0xff) {
+            return if self.erased_range(offset + LEN as u32, offset + self.sector)? {
+                Ok(Slot::Empty)
+            } else {
+                Ok(Slot::Invalid)
+            };
+        }
         Ok(match Settings::decode(&b){
             Ok(s)=>Slot::Valid(s),
             Err(_)=>Slot::Invalid,
@@ -174,6 +194,16 @@ impl<F:FlashIo> Store<F> {
         };
         let b=s.encode()?;
         let o=self.base+slot*self.sector;
+        // A valid journal in the other slot does not authorize erasing
+        // unrelated bytes in the destination sector.
+        let mut magic = [0; 4];
+        self.flash.read(o, &mut magic)?;
+        if (magic == [0xff; 4] && !self.erased_range(o, o + self.sector)?)
+            || (magic != [0xff; 4] && (!matches!(&magic, b"SCS2" | b"SCS3" | b"SCS4" | b"SCS5" | b"SCS6")
+                || !self.erased_range(o + LEN as u32, o + self.sector)?))
+        {
+            return Err(StorageError::Invalid);
+        }
         self.flash.erase(o,o+self.sector)?;
         self.flash.program(o,&b)?;
         let mut check=[0;LEN];
@@ -236,6 +266,40 @@ mod tests {
         assert_eq!(s.save(Settings::default()),Err(StorageError::Invalid));
         assert_eq!(s.flash.erases,0);
     }
+    #[test]
+    fn blank_prefix_and_foreign_suffix_cannot_be_initialized() {
+        let mut flash = MockFlash::new();
+        flash.bytes[2047] = 0;
+        let mut store = Store::new(flash, 0, 4096).unwrap();
+        assert!(matches!(store.load(), Err(StorageError::Invalid)));
+        assert_eq!(store.save(Settings::default()), Err(StorageError::Invalid));
+        assert_eq!(store.flash.erases, 0);
+    }
+
+    #[test]
+    fn legacy_record_migrates_only_on_explicit_save_and_preserves_original() {
+        let mut flash = MockFlash::new();
+        let mut encoded = Settings::default().encode().unwrap();
+        encoded[..4].copy_from_slice(b"SCS5");
+        encoded[8] = 71;
+        let crc = crc32(&encoded[..636]);
+        encoded[636..640].copy_from_slice(&crc.to_le_bytes());
+        flash.bytes[..640].copy_from_slice(&encoded[..640]);
+        let original: [u8; 2048] = flash.bytes[..2048].try_into().unwrap();
+        let mut store = Store::new(flash, 0, 4096).unwrap();
+        let (_, mut settings) = store.load().unwrap().unwrap();
+        assert_eq!(settings.volume, 71);
+        assert_eq!(store.flash.erases, 0);
+        store.flash.bytes[4095] = 0;
+        settings.volume = 60;
+        assert_eq!(store.save(settings), Err(StorageError::Invalid));
+        assert_eq!(store.flash.erases, 0);
+        store.flash.bytes[4095] = 0xff;
+        store.save(settings).unwrap();
+        assert_eq!(store.flash.bytes[..2048], original);
+        assert_eq!(store.load().unwrap().unwrap().1.volume, 60);
+    }
+
     #[test] fn settings_snapshot_is_independent(){
         let mut original=Settings::default();
         crate::network::profiles::apply_web_change(&mut original.profiles,"lab\npassword123",false).unwrap();

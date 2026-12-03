@@ -297,9 +297,18 @@ verified backups disagree or no independent identity is available.
 
 Routine updates preserve existing settings at their recorded offset. The
 runtime and backup tools recognize the original aligned tail entries and
-the historically provisioned entry at `0xff9000`. The updater refuses to
-program a new settings partition while ownership of the legacy tail is
-unverified. An erased sector alone cannot establish ownership.
+the historically provisioned entry at `0xff9000`. With `--provision-settings`, the updater can restore a previous assignment
+from a private same-chip recovery run. It verifies the two original reads,
+the old app and table readbacks and the unchanged live legacy tail. It takes
+a fresh double-read full backup before the app or table write. Only the
+recorded table sector is written for the assignment, with a full comparison
+of all other bytes afterwards. If there is no unique matching history, an
+erased range alone cannot establish ownership.
+
+After a recovered empty partition boots, settings remain empty until the
+first explicit save. Existing Rust SCS2–SCS5 records are readable and an
+updated save keeps the previous slot intact. Moddable preferences and
+files are preserved on flash and are not imported into the Rust journal.
 
 The private `--local-ap` profile starts with Wi-Fi off. After SHA256-verified
 readback the updater resets via USB and checks ordered startup and progressing

@@ -210,18 +210,60 @@ class UpdateBackupTests(unittest.TestCase):
             session.update_backup(5000)
         self.assertFalse((session.run / "app-backup.json").exists())
 
-    def test_unverified_provision_is_blocked(self):
-        before = bytearray(b"\xff" * flash.CAPACITY)
-        before[0] = before[0x10000] = 0xe9
-        for i, (name, k, sub, base, size, flags) in enumerate(flash.LEGACY_CORES3):
-            struct.pack_into("<HBBII16sI", before, 0x8000 + i*32,
-                             0x50aa, k, sub, base, size, name.encode(), flags)
-        session = self.session(bytes(before), provision=True)
-        with self.assertRaisesRegex(ValueError, "ownership unverified"):
-            session.update_backup(5000)
-        session.backup.assert_not_called()
-        self.assertFalse((session.run / "app-backup.json").exists())
+    def test_unverified_provision_is_blocked_even_with_erased_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "no unique same-chip"):
+                flash.recoverable_settings(Path(tmp), "aa:bb:cc:dd:ee:ff",
+                    b"\xff" * flash.SECTOR, b"\xff" * 65536, flash.SETTINGS_ENTRIES)
 
+    def test_legacy_migration_requires_verified_history_and_unchanged_tail(self):
+        from backup_check import pack_entry
+        from identity_from_backup import FILES
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = root / "rust-flash-history"
+            history.mkdir(mode=0o700)
+            mac = "aa:bb:cc:dd:ee:ff"
+            legacy = b"".join(map(pack_entry, flash.LEGACY_CORES3))
+            sector = legacy.ljust(flash.SECTOR, b"\xff")
+            original = bytearray(b"\xff" * flash.CAPACITY)
+            original[0] = original[0x10000] = 0xe9
+            original[0x8000:0x9000] = sector
+            original[0xff0000] = 0x12
+            app = b"\xe9" + b"\x00" * 127
+            after_app = bytearray(original)
+            after_app[0x10000:0x10000+len(app)] = app
+            table = (legacy + pack_entry(flash.SETTINGS_ENTRIES[-1])).ljust(flash.SECTOR, b"\xff")
+            after_table = bytearray(after_app)
+            after_table[0x8000:0x9000] = table
+            for name, data in {
+                "flash.bin": original, "verify.bin": original, "partition-table.bin": sector,
+                "partition-table.json": b"[]", "rust-app.bin": app, "after.bin": after_app,
+                "settings-partition.bin": table, "settings-after.bin": after_table,
+            }.items():
+                (history / name).write_bytes(data)
+            (history / "rust-app.sha256").write_text(flash.sha256(history / "rust-app.bin"))
+            (history / "SHA256SUMS").write_text("".join(
+                f"{flash.sha256(history/name)}  {name}\n" for name in FILES))
+            for name in ("flash-id", "backup", "verify", "write", "readback",
+                         "settings-write", "settings-readback"):
+                (history / (name + ".log")).write_text("MAC: " + mac)
+            for name in ("security", "settings-prewrite-security"):
+                (history / (name + ".log")).write_text("Secure Boot: Disabled\nFlash Encryption: Disabled\n")
+            tail = bytes(original[0xff0000:])
+            self.assertEqual(flash.recoverable_settings(root, mac, sector, tail,
+                flash.SETTINGS_ENTRIES), (table, history))
+            for identity, current_tail, supported in [
+                ("00:11:22:33:44:55", tail, flash.SETTINGS_ENTRIES),
+                (mac, tail[:-1] + b"\0", flash.SETTINGS_ENTRIES),
+                (mac, tail, (flash.SETTINGS_ENTRY,)),
+            ]:
+                with self.assertRaisesRegex(ValueError, "no unique same-chip"):
+                    flash.recoverable_settings(root, identity, sector, current_tail, supported)
+            after_table[-1] = 0
+            (history / "settings-after.bin").write_bytes(after_table)
+            with self.assertRaisesRegex(ValueError, "no unique same-chip"):
+                flash.recoverable_settings(root, mac, sector, tail, flash.SETTINGS_ENTRIES)
 
     def test_restore_verified_app(self):
         before = fixture()

@@ -108,6 +108,62 @@ def source_settings_entries(source_root):
     return tuple(entry for entry in SETTINGS_ENTRIES if entry in source)
 
 
+def verify_settings_history(run, mac, sector, supported):
+    """Authenticate a previous assignment on this same board from flash evidence."""
+    mode = run.lstat()
+    require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.getuid() and not mode.st_mode & 0o077,
+            "unsafe provisioning evidence directory")
+    require(expected_mac(run) == mac, "provisioning evidence chip mismatch")
+    for name in ("write", "readback", "settings-write", "settings-readback"):
+        require(macs((run / (name + ".log")).read_text(errors="replace")) == {mac},
+                "provisioning evidence lacks a matching chip identity")
+    for name in ("security", "settings-prewrite-security"):
+        security_ok((run / (name + ".log")).read_text(errors="replace"))
+    original = (run / "flash.bin").read_bytes()
+    require(original[0x8000:0x9000] == sector, "historical original partition table differs")
+    image = run / "rust-app.bin"
+    require(sha256(image) == (run / "rust-app.sha256").read_text().strip(),
+            "historical app image SHA256 differs")
+    app_data = image.read_bytes()
+    old_app = (run / "after.bin").read_bytes()
+    compare_app_write(original, old_app, select_app(original, len(app_data)), app_data)
+    table = (run / "settings-partition.bin").read_bytes()
+    after = (run / "settings-after.bin").read_bytes()
+    verify_table_write(old_app, after, table)
+    # This checks the exact legacy layout, recorded offset and source support.
+    require(settings_table_ranges(table, lambda *_: b"", supported) is None,
+            "historical table does not describe a supported settings partition")
+    entry = partition_table(table, CAPACITY)[-1]
+    base, size = entry["offset"], entry["size"]
+    require(original[base:base+size] == b"\xff" * size,
+            "prior assignment was not made over an erased range")
+    return table, original[0xff0000:]
+
+
+def verify_table_write(before, after, table):
+    require(len(before) == len(after) == CAPACITY and len(table) == SECTOR,
+            "partition readback length mismatch")
+    require(after[0x8000:0x9000] == table and before[:0x8000] == after[:0x8000]
+            and before[0x9000:] == after[0x9000:],
+            "partition readback differs outside the planned table")
+
+
+def recoverable_settings(base, mac, sector, tail, supported):
+    plans = {}
+    for run in Path(base).glob("rust-flash-*"):
+        if not (run / "settings-after.bin").is_file():
+            continue
+        try:
+            table, historical_tail = verify_settings_history(run, mac, sector, supported)
+            if tail == historical_tail:
+                plans[table] = run
+        except (OSError, ValueError):
+            continue
+    require(len(plans) == 1,
+            "no unique same-chip settings assignment with matching legacy tail; refusing provisioning")
+    return next(iter(plans.items()))
+
+
 def check_image(image):
     require(len(image) >= 24 and image[0] == 0xe9, "invalid ESP application image")
     require(int.from_bytes(image[12:14], "little") == 9, "not ESP32-S3 image")
@@ -251,8 +307,6 @@ class Session:
         require(macs(log) == {self.mac}, "snapshot chip MAC mismatch")
         before = snapshot.read_bytes()
         app = select_app(before, image_size)
-        if self.args.provision_settings and settings_table(before) is not None:
-            raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
         start = app["offset"]
         length = ((image_size + SECTOR - 1) // SECTOR) * SECTOR
         saved = self.run / "app-before.bin"
@@ -491,15 +545,22 @@ class Session:
         entries = partition_table(sector, CAPACITY)
         existing_settings = next((e for e in entries if e["label"] == "scsettings"), None)
         print("[INFO] SETTINGS_PRESENT=" + str(existing_settings is not None), flush=True)
-        if existing_settings is not None:
-            # A resumed older build has no receipt for the relocated layout.
+        table = None
+        evidence = None
+        if existing_settings is not None or self.args.provision_settings:
             supported = (SETTINGS_ENTRY,) if self.args.resume_run else source_settings_entries(self.args.source_root)
-            settings_table_ranges(sector, lambda *_: b"", supported)
-        elif self.args.provision_settings:
-            raise ValueError("new settings provisioning blocked: legacy tail ownership unverified")
+            if existing_settings is not None:
+                settings_table_ranges(sector, lambda *_: b"", supported)
+            else:
+                tail = self.read_range("legacy-tail-before", 0xff0000, 0x10000)
+                self.step = "settings_ownership"
+                table, evidence = recoverable_settings(self.run.parent, self.mac, sector, tail, supported)
+                print(f"[INFO] PASS STEP=settings_ownership evidence={evidence}", flush=True)
 
-        full_backup = self.args.identity_backup is None
+        full_backup = self.args.identity_backup is None or table is not None
         before = self.backup() if full_backup else self.update_backup(len(data))
+        if table is not None:
+            require(before[0xff0000:] == tail, "legacy tail changed during the recovery backup")
         require(sector == before[0x8000:0x9000], "partition table changed during preflight")
         app = select_app(before, len(data))
         print("[INFO] APP_OFFSET=" + hex(app["offset"]) + " APP_SIZE=" + str(app["size"]), flush=True)
@@ -507,6 +568,7 @@ class Session:
             "app": app, "image_sha256": sha256(image), "image_size": len(data),
             "identity_backup": str(self.args.identity_backup) if self.args.identity_backup else None,
             "full_backup": full_backup,
+            "settings_evidence": str(evidence) if evidence else None,
         }, indent=2) + "\n")
         if self.args.mode == "check":
             print("[INFO] PASS STEP=PREFLIGHT; no flash write", flush=True)
@@ -518,6 +580,15 @@ class Session:
         self.step = "verify_readback"
         compare_app_write(before, after, app, data)
         print("[INFO] PASS STEP=FLASH_READBACK", flush=True)
+        if table is not None:
+            self.step = "restore_settings_assignment"
+            path = self.run / "settings-partition.bin"
+            path.write_bytes(table)
+            require(sha256(path) == hashlib.sha256(table).hexdigest(), "settings table SHA256 differs")
+            final = self.flash(path, 0x8000, "settings-")
+            verify_table_write(after, final, table)
+            print("[INFO] PASS STEP=SETTINGS_PARTITION; settings data and all other sectors unchanged",
+                  flush=True)
         self.boot()
         # Retain full snapshot on any failure; successful ordinary updates keep
         # the independently verified overwritten sectors and diagnostic receipt.
@@ -537,7 +608,7 @@ def main():
     p.add_argument("--wifi-config", type=Path)
     p.add_argument("--backup", type=Path)
     p.add_argument("--resume-run", type=Path, help="reuse prior private successful build, reconvert ELF and verify SHA256")
-    p.add_argument("--provision-settings",action="store_true",help="require an existing compatible settings partition; new provisioning is blocked")
+    p.add_argument("--provision-settings",action="store_true",help="reuse a compatible partition or restore a verified prior assignment for this board")
     p.add_argument("--reset-boot", action="store_true", help="reset the verified ROM device before boot-only capture")
     p.add_argument("--seconds", type=int, default=180)
     p.add_argument("--yes", action="store_true", help="approve reset/backup and requested write")
