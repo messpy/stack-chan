@@ -34,3 +34,31 @@ pub fn probe<B:SpiBus<u8>,C:OutputPin,D:DelayNs>(bus:B,cs:C,delay:D){
     STATE.store(state as u8,Ordering::Relaxed);
     log::info!("[sd] state={:?} read_only=true runtime_mount=false",state);
 }
+
+use stackchan_super_core::storage::fat32::{Blocks,Volume,Reader};
+
+/// Sector adapter for an initialized card. The caller must own the bus
+/// exclusively for each read and restore LCD pin routing before releasing it.
+pub struct CardBlocks<'a, T: Spi> {
+    card: &'a Card,
+    io: &'a mut T,
+}
+impl<'a,T:Spi> CardBlocks<'a,T> {
+    pub fn new(card:&'a Card,io:&'a mut T)->Self{Self{card,io}}
+}
+impl<T:Spi> Blocks for CardBlocks<'_,T>{
+    fn read(&mut self,lba:u32,out:&mut [u8;512])->Result<(),sdcard::Error>{
+        let result=self.card.read_block(self.io,lba,out);
+        let release=self.io.select(false);
+        result.and(release)
+    }
+}
+
+/// Open a validated reminder path without allocating or loading the whole WAV.
+/// The returned reader can be advanced with any exclusive sector adapter.
+pub fn open_sound(io:&mut impl Blocks,path:crate::sound_path::SoundPath)->Result<Reader,sdcard::Error>{
+    let volume=Volume::mount(io)?;
+    let relative=path.as_str().strip_prefix("/sd/").ok_or(sdcard::Error::Address)?;
+    let file=volume.open(io,relative)?;
+    volume.reader(file)
+}
